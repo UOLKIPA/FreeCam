@@ -1,0 +1,165 @@
+package free.cam
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.*
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.*
+import android.view.OrientationEventListener
+import android.view.Surface
+import androidx.camera.core.*
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.*
+import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.LifecycleService
+import androidx.preference.PreferenceManager
+import java.text.SimpleDateFormat
+import java.util.*
+import kotlin.math.abs
+
+class CamService : LifecycleService() {
+  inner class B : Binder() { val service get() = this@CamService }
+  var armed = false; private set
+  var listener: ((Boolean, String) -> Unit)? = null
+  private val prefs by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
+  private fun pref(k: String, d: String) = prefs.getString(k, d)!!
+  private val main by lazy { ContextCompat.getMainExecutor(this) }
+  private val preview = Preview.Builder().build()
+  private var video: VideoCapture<Recorder>? = null
+  private var rec: Recording? = null
+  private var last: ByteArray? = null
+  private var lastFrame = 0L
+  private var lastMotion = 0L
+  private var readyAt = 0L
+  private var used = 0L
+  private var wake: PowerManager.WakeLock? = null
+  private val rotation by lazy { object : OrientationEventListener(this) {
+    override fun onOrientationChanged(a: Int) {
+      if (a < 0) return
+      turn(when (a) { in 45..134 -> Surface.ROTATION_270; in 135..224 -> Surface.ROTATION_180
+        in 225..314 -> Surface.ROTATION_90; else -> Surface.ROTATION_0 })
+    } } }
+  private fun turn(r: Int) { video?.targetRotation = when (pref("orient", "sensor")) {
+    "port" -> Surface.ROTATION_0; "land" -> Surface.ROTATION_90; else -> r } }
+
+  override fun onBind(intent: Intent): IBinder { super.onBind(intent); return B() }
+  fun attach(p: Preview.SurfaceProvider?) = preview.setSurfaceProvider(p)
+
+  fun configure() {
+    if (armed) return
+    val f = ProcessCameraProvider.getInstance(this)
+    f.addListener({
+      val q = when (pref("quality", "1080")) { "480" -> Quality.SD; "720" -> Quality.HD; "2160" -> Quality.UHD; else -> Quality.FHD }
+      val v = VideoCapture.withOutput(Recorder.Builder()
+        .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(q))).build())
+      val analysis = ImageAnalysis.Builder().build()
+      analysis.setAnalyzer(main) { frame(it) }
+      try {
+        f.get().unbindAll()
+        f.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, v, analysis)
+        video = v; turn(Surface.ROTATION_0)
+      } catch (e: Exception) { say("Камера не поддерживает это качество") }
+    }, main)
+  }
+
+  private fun frame(img: ImageProxy) {
+    val now = SystemClock.elapsedRealtime()
+    if (!armed || now - lastFrame < 250) { img.close(); return }
+    lastFrame = now
+    val p = img.planes[0]
+    val w = img.width / 12
+    val cur = ByteArray(w * (img.height / 12)) { p.buffer.get((it / w) * 12 * p.rowStride + (it % w) * 12 * p.pixelStride) }
+    img.close()
+    val old = last; last = cur
+    if (now < readyAt || old == null || old.size != cur.size) return
+    val changed = cur.indices.count { abs((cur[it].toInt() and 255) - (old[it].toInt() and 255)) > 25 }
+    if (changed > cur.size * pref("sens", "0.03").toFloat()) { lastMotion = now; if (rec == null) record() }
+    else if (rec != null && now - lastMotion > pref("post", "10").toInt() * 1000L) rec?.stop()
+    val battery = getSystemService(BatteryManager::class.java)
+    if (battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) < 15 && !battery.isCharging) disarm("Низкий заряд")
+  }
+
+  private val limit get() = pref("limit", "5").toLong() * 1_000_000_000L
+  private fun clips() = DocumentFile.fromTreeUri(this, Uri.parse(pref("folder", "")))!!.listFiles()
+    .filter { it.name?.startsWith("FreeCam_") == true }.sortedBy { it.lastModified() }
+
+  /** Frees space down to target; false if nothing could be deleted. */
+  private fun trim(target: Long, keep: Uri?): Boolean {
+    var deleted = false
+    for (c in clips()) {
+      if (used <= target) break
+      if (c.uri == keep) continue
+      val size = c.length()
+      if (c.delete()) { used -= size; deleted = true }
+    }
+    return deleted
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun record() {
+    val v = video ?: return
+    try {
+      used = clips().sumOf { it.length() }
+      val deleting = pref("full", "delete") == "delete"
+      if (deleting) trim(limit * 9 / 10, null) else if (used >= limit) return disarm("Память заполнена")
+      val name = "FreeCam_" + SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+      val doc = DocumentFile.fromTreeUri(this, Uri.parse(pref("folder", "")))!!.createFile("video/mp4", name)!!
+      val pfd = contentResolver.openFileDescriptor(doc.uri, "rw")!!
+      var pending = v.output.prepareRecording(this, FileDescriptorOutputOptions.Builder(pfd).build())
+      if (pref("sound", "1") == "1" && mic()) pending = pending.withAudioEnabled()
+      rec = pending.start(main) { e ->
+        if (e is VideoRecordEvent.Status) {
+          val s = e.recordingStats
+          say("● " + s.recordedDurationNanos / 1_000_000_000 + " с")
+          if (s.recordedDurationNanos > 600_000_000_000L) rec?.stop()
+          if (used + s.numBytesRecorded > limit) {
+            if (!deleting) disarm("Память заполнена")
+            else trim(limit - s.numBytesRecorded - limit / 10, doc.uri)
+          }
+        } else if (e is VideoRecordEvent.Finalize) {
+          pfd.close(); rec = null
+          if (e.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
+            if (!deleting || !trim(used - 500_000_000L, doc.uri)) disarm("Память телефона заполнена")
+          } else if (armed) say("Жду движения")
+        }
+      }
+    } catch (e: Exception) { disarm("Ошибка записи: проверьте папку") }
+  }
+
+  private fun mic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+  private fun say(t: String) { listener?.invoke(armed, t) }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    super.onStartCommand(intent, flags, startId)
+    if (intent?.action == "STOP") disarm("Остановлено")
+    if (intent?.action == "START" && !armed) {
+      getSystemService(NotificationManager::class.java)
+        .createNotificationChannel(NotificationChannel("cam", "Работа камеры", NotificationManager.IMPORTANCE_LOW))
+      val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+      val stop = PendingIntent.getService(this, 1, Intent(this, CamService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
+      val n = Notification.Builder(this, "cam").setSmallIcon(R.drawable.fg).setContentTitle("FreeCam работает")
+        .setContentIntent(open).setOngoing(true).setVisibility(Notification.VISIBILITY_PUBLIC)
+        .addAction(Notification.Action.Builder(null, "Остановить", stop).build()).build()
+      var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+      if (mic()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+      startForeground(1, n, type)
+      wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freecam:rec").apply { acquire() }
+      rotation.enable(); turn(Surface.ROTATION_0)
+      last = null; armed = true
+      readyAt = SystemClock.elapsedRealtime() + pref("delay", "10").toInt() * 1000L
+      say("Жду движения (после задержки старта)")
+    }
+    return START_NOT_STICKY
+  }
+
+  fun disarm(why: String) {
+    armed = false; rec?.stop(); rotation.disable()
+    wake?.let { if (it.isHeld) it.release() }
+    say(why)
+    stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+  }
+  override fun onDestroy() { rec?.stop(); super.onDestroy() }
+}

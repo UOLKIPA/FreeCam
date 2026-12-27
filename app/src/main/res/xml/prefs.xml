@@ -1,0 +1,13 @@
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+<DropDownPreference app:key="quality" app:title="Качество видео" app:entries="@array/quality" app:entryValues="@array/quality_v" app:defaultValue="1080" app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false"/>
+<DropDownPreference app:key="sound" app:title="Звук" app:entries="@array/sound" app:entryValues="@array/sound_v" app:defaultValue="1" app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false"/>
+<DropDownPreference app:key="orient" app:title="Ориентация" app:entries="@array/orient" app:entryValues="@array/orient_v" app:defaultValue="sensor" app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false"/>
+<DropDownPreference app:key="sens" app:title="Чувствительность" app:entries="@array/sens" app:entryValues="@array/sens_v" app:defaultValue="0.03" app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false"/>
+<DropDownPreference app:key="post" app:title="Запись после движения" app:entries="@array/post" app:entryValues="@array/post_v" app:defaultValue="10" app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false"/>
+<DropDownPreference app:key="delay" app:title="Задержка старта" app:entries="@array/delay" app:entryValues="@array/delay_v" app:defaultValue="10" app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false"/>
+<DropDownPreference app:key="limit" app:title="Лимит памяти" app:entries="@array/limit" app:entryValues="@array/limit_v" app:defaultValue="5" app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false"/>
+<DropDownPreference app:key="full" app:title="Когда лимит заполнен" app:entries="@array/full" app:entryValues="@array/full_v" app:defaultValue="delete" app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false"/>
+<DropDownPreference app:key="theme" app:title="Тема" app:entries="@array/theme" app:entryValues="@array/theme_v" app:defaultValue="-1" app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false"/>
+<Preference app:key="folder" app:title="Папка для видео" app:iconSpaceReserved="false"/>
+<Preference app:key="battery" app:title="Батарея и инструкция" app:iconSpaceReserved="false"/>
+</PreferenceScreen>
