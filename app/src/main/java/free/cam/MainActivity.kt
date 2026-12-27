@@ -12,6 +12,9 @@ import kotlin.concurrent.thread
 import android.os.*
 import android.view.Gravity
 import android.widget.*
+import android.view.WindowInsets
+import android.view.WindowManager
+import androidx.core.view.WindowCompat
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.*
 import androidx.camera.view.PreviewView
@@ -31,7 +34,7 @@ class MainActivity : AppCompatActivity() {
   private val displays = object : DisplayManager.DisplayListener {
     override fun onDisplayAdded(id: Int) {}
     override fun onDisplayRemoved(id: Int) {}
-    override fun onDisplayChanged(id: Int) = place()
+    override fun onDisplayChanged(id: Int) { button.post { place() } }
   }
   /** The record button stays at the phone's physical bottom edge. */
   private fun place() {
@@ -64,7 +67,14 @@ class MainActivity : AppCompatActivity() {
   override fun onCreate(b: Bundle?) {
     AppCompatDelegate.setDefaultNightMode(prefs.getString("theme", "-1")!!.toInt())
     super.onCreate(b)
-    view = PreviewView(this)
+    view = PreviewView(this).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE }
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.statusBarColor = Color.TRANSPARENT
+    window.navigationBarColor = Color.TRANSPARENT
+    window.isNavigationBarContrastEnforced = false
+    window.attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+      isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
     button = Button(this).apply { contentDescription = "Включить или выключить"; setOnClickListener { toggle() } }
     status = TextView(this).apply { setTextColor(Color.WHITE); setShadowLayer(6f, 0f, 0f, Color.BLACK); gravity = Gravity.CENTER }
     fun square() = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0x99000000.toInt()); setStroke(dp(1), Color.WHITE) }
@@ -74,11 +84,17 @@ class MainActivity : AppCompatActivity() {
     gallery = ImageView(this).apply { contentDescription = "Ролики"; background = square(); clipToOutline = true
       scaleType = ImageView.ScaleType.CENTER_CROP
       setOnClickListener { startActivity(Intent(this@MainActivity, GalleryActivity::class.java)) } }
-    setContentView(FrameLayout(this).apply {
-      addView(view)
-      addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(40) })
+    button.filterTouchesWhenObscured = true
+    val controls = FrameLayout(this).apply {
+      addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(16) })
       addView(gear); addView(gallery); addView(button)
-    })
+      setOnApplyWindowInsetsListener { v, i ->
+        val e = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        v.setPadding(e.left, e.top, e.right, e.bottom); i }
+      addOnLayoutChangeListener { v, l, t, r, btm, ol, ot, orr, ob ->
+        if (r - l != orr - ol || btm - t != ob - ot) v.post { place() } }
+    }
+    setContentView(FrameLayout(this).apply { addView(view); addView(controls) })
     place()
     paint(false)
   }
@@ -101,9 +117,13 @@ class MainActivity : AppCompatActivity() {
       .setView(box).setPositiveButton("Начать") { _, _ -> prefs.edit().putBoolean("nowarn", box.isChecked).apply(); go() }
       .setNegativeButton("Отмена", null).show()
   }
+  override fun onConfigurationChanged(c: android.content.res.Configuration) {
+    super.onConfigurationChanged(c); button.post { place() } }
   override fun onStart() {
     super.onStart()
     applyOrientation()
+    val on = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+    if (prefs.getString("awake", "0") == "1") window.addFlags(on) else window.clearFlags(on)
     getSystemService(DisplayManager::class.java).registerDisplayListener(displays, null)
     place()
     thread {

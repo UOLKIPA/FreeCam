@@ -9,6 +9,10 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.*
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import androidx.camera.effects.OverlayEffect
 import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.camera.core.*
@@ -51,9 +55,10 @@ class CamService : LifecycleService() {
   fun attach(p: Preview.SurfaceProvider?) = preview.setSurfaceProvider(p)
 
   fun configure() {
-    if (armed) return
+    if (rec != null) return
     val f = ProcessCameraProvider.getInstance(this)
     f.addListener({
+      if (rec != null) return@addListener
       val q = when (pref("quality", "1080")) { "480" -> Quality.SD; "720" -> Quality.HD; "2160" -> Quality.UHD; else -> Quality.FHD }
       val v = VideoCapture.withOutput(Recorder.Builder()
         .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(q))).build())
@@ -61,7 +66,13 @@ class CamService : LifecycleService() {
       analysis.setAnalyzer(main) { frame(it) }
       try {
         f.get().unbindAll()
-        f.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, v, analysis)
+        effect?.close()
+        effect = if (pref("stamp", "0") == "1") stamp() else null
+        val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(v).addUseCase(analysis)
+        effect?.let { group.addEffect(it) }
+        f.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group.build())
+        last = null
+        readyAt = maxOf(readyAt, SystemClock.elapsedRealtime() + 2000)
         video = v; turn(Surface.ROTATION_0)
       } catch (e: Exception) { say("Камера не поддерживает это качество") }
     }, main)
@@ -86,7 +97,29 @@ class CamService : LifecycleService() {
   }
 
   private val always get() = pref("mode", "motion") == "always"
-  private val limit get() = pref("limit", "5").toLong() * 1_000_000_000L
+  private var limit = 0L
+  private var effect: OverlayEffect? = null
+  private val painter by lazy { HandlerThread("stamp").apply { start() } }
+
+  private fun stamp() = OverlayEffect(CameraEffect.VIDEO_CAPTURE, 0, Handler(painter.looper)) {}.apply {
+    val time = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; setShadowLayer(6f, 0f, 0f, Color.BLACK) }
+    setOnDrawListener { f ->
+      val c = f.overlayCanvas
+      c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+      val r = f.cropRect
+      val flat = f.rotationDegrees % 180 == 0
+      val w = if (flat) r.width() else r.height()
+      val h = if (flat) r.height() else r.width()
+      paint.textSize = minOf(w, h) / 30f
+      c.save()
+      c.translate(r.exactCenterX(), r.exactCenterY())
+      c.rotate(-f.rotationDegrees.toFloat())
+      c.drawText(time.format(Date()), -w / 2f + paint.textSize, h / 2f - paint.textSize, paint)
+      c.restore()
+      true
+    }
+  }
   /** Frees space down to target; false if nothing could be deleted. */
   private fun trim(target: Long, keep: String?): Boolean {
     var deleted = false
@@ -104,7 +137,13 @@ class CamService : LifecycleService() {
     try {
       used = clips().sumOf { it.size }
       val deleting = pref("full", "delete") == "delete"
-      if (deleting) trim(limit * 9 / 10, null) else if (used >= limit) return disarm("Память заполнена")
+      val chosen = pref("limit", "5").toLong() * 1_000_000_000L
+      // always leave 2 GB free for the phone itself
+      val room = used + StatFs(Environment.getExternalStorageDirectory().path).availableBytes - 2_000_000_000L
+      limit = if (chosen == 0L) room else minOf(chosen, room)
+      if (limit <= 0) return disarm("Мало свободной памяти")
+      if (deleting) trim(limit - 300_000_000L, null)
+      if (used >= limit) return disarm("Память заполнена")
       val name = "FreeCam_" + SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
       val folder = prefs.getString("folder", null)
       var pfd: ParcelFileDescriptor? = null
@@ -127,7 +166,7 @@ class CamService : LifecycleService() {
           if (s.recordedDurationNanos > 600_000_000_000L) rec?.stop()
           if (used + s.numBytesRecorded > limit) {
             if (!deleting) disarm("Память заполнена")
-            else trim(limit - s.numBytesRecorded - limit / 10, name)
+            else trim(limit - s.numBytesRecorded - 200_000_000L, name)
           }
         } else if (e is VideoRecordEvent.Finalize) {
           pfd?.close(); rec = null
@@ -171,5 +210,5 @@ class CamService : LifecycleService() {
     say(why)
     stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
   }
-  override fun onDestroy() { rec?.stop(); super.onDestroy() }
+  override fun onDestroy() { rec?.stop(); effect?.close(); super.onDestroy() }
 }
