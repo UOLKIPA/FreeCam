@@ -1,10 +1,14 @@
 package free.cam
 import android.Manifest.permission.*
 import android.content.*
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.util.Size
+import android.view.Surface
+import android.view.View
+import kotlin.concurrent.thread
 import android.os.*
 import android.view.Gravity
 import android.widget.*
@@ -22,8 +26,29 @@ class MainActivity : AppCompatActivity() {
   private val perms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
     if (granted(CAMERA)) { svc?.configure(); if (it.isNotEmpty()) status.text = "Нажмите кнопку для запуска" }
     else status.text = "Нужен доступ к камере" }
-  private val folder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
-    if (it != null) { saveFolder(this, it); warn() } }
+  private lateinit var gear: TextView
+  private lateinit var gallery: ImageView
+  private val displays = object : DisplayManager.DisplayListener {
+    override fun onDisplayAdded(id: Int) {}
+    override fun onDisplayRemoved(id: Int) {}
+    override fun onDisplayChanged(id: Int) = place()
+  }
+  /** The record button stays at the phone's physical bottom edge. */
+  private fun place() {
+    val r = display?.rotation ?: Surface.ROTATION_0
+    val side = r == Surface.ROTATION_90 || r == Surface.ROTATION_270
+    val edge = when (r) { Surface.ROTATION_90 -> Gravity.RIGHT; Surface.ROTATION_270 -> Gravity.LEFT
+      Surface.ROTATION_180 -> Gravity.TOP; else -> Gravity.BOTTOM }
+    fun put(v: View, size: Int, along: Int, shift: Int) {
+      val m = dp(40 + (84 - size) / 2)
+      v.layoutParams = FrameLayout.LayoutParams(dp(size), dp(size), edge or along).apply { setMargins(m, m, m, m) }
+      v.translationY = dp(shift).toFloat()
+    }
+    val mid = if (side) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
+    put(button, 84, mid, 0)
+    put(gear, 56, if (side) mid else Gravity.RIGHT, if (side) -110 else 0)
+    put(gallery, 56, if (side) mid else Gravity.LEFT, if (side) 110 else 0)
+  }
   private val conn = object : ServiceConnection {
     override fun onServiceConnected(n: ComponentName?, b: IBinder?) {
       val s = (b as CamService.B).service; svc = s
@@ -42,14 +67,19 @@ class MainActivity : AppCompatActivity() {
     view = PreviewView(this)
     button = Button(this).apply { contentDescription = "Включить или выключить"; setOnClickListener { toggle() } }
     status = TextView(this).apply { setTextColor(Color.WHITE); setShadowLayer(6f, 0f, 0f, Color.BLACK); gravity = Gravity.CENTER }
-    val gear = Button(this).apply { text = "⚙"; textSize = 24f
+    fun square() = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0x99000000.toInt()); setStroke(dp(1), Color.WHITE) }
+    gear = TextView(this).apply { text = "⚙"; textSize = 28f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+      contentDescription = "Настройки"; background = square()
       setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) } }
+    gallery = ImageView(this).apply { contentDescription = "Ролики"; background = square(); clipToOutline = true
+      scaleType = ImageView.ScaleType.CENTER_CROP
+      setOnClickListener { startActivity(Intent(this@MainActivity, GalleryActivity::class.java)) } }
     setContentView(FrameLayout(this).apply {
       addView(view)
-      addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(90) })
-      addView(gear, FrameLayout.LayoutParams(dp(64), dp(56), Gravity.TOP or Gravity.END).apply { topMargin = dp(24) })
-      addView(button, FrameLayout.LayoutParams(dp(84), dp(84), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(40) })
+      addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(40) })
+      addView(gear); addView(gallery); addView(button)
     })
+    place()
     paint(false)
   }
   private fun paint(on: Boolean) { button.background = GradientDrawable().apply {
@@ -59,7 +89,6 @@ class MainActivity : AppCompatActivity() {
     when {
       s.armed -> s.disarm("Остановлено")
       !granted(CAMERA) -> perms.launch(arrayOf(CAMERA, RECORD_AUDIO))
-      prefs.getString("folder", null) == null -> { Toast.makeText(this, "Выберите папку для видео", Toast.LENGTH_LONG).show(); folder.launch(null) }
       else -> warn()
     }
   }
@@ -74,11 +103,14 @@ class MainActivity : AppCompatActivity() {
   }
   override fun onStart() {
     super.onStart()
-    requestedOrientation = when (prefs.getString("orient", "sensor")) {
-      "land" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-      "port" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-      else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR }
+    applyOrientation()
+    getSystemService(DisplayManager::class.java).registerDisplayListener(displays, null)
+    place()
+    thread {
+      val t = try { clips().maxByOrNull { it.time }?.let { contentResolver.loadThumbnail(it.uri, Size(200, 200), null) } } catch (e: Exception) { null }
+      runOnUiThread { gallery.setImageBitmap(t) }
+    }
     bindService(Intent(this, CamService::class.java), conn, BIND_AUTO_CREATE)
   }
-  override fun onStop() { svc?.attach(null); svc?.listener = null; unbindService(conn); svc = null; super.onStop() }
+  override fun onStop() { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displays); svc?.attach(null); svc?.listener = null; unbindService(conn); svc = null; super.onStop() }
 }

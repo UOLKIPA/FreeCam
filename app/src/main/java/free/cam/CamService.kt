@@ -2,6 +2,8 @@ package free.cam
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.*
+import android.content.ContentValues
+import android.provider.MediaStore
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -76,24 +78,22 @@ class CamService : LifecycleService() {
     val old = last; last = cur
     if (now < readyAt || old == null || old.size != cur.size) return
     val changed = cur.indices.count { abs((cur[it].toInt() and 255) - (old[it].toInt() and 255)) > 25 }
-    if (changed > cur.size * pref("sens", "0.03").toFloat()) { lastMotion = now; if (rec == null) record() }
+    if (always) { if (rec == null) record() }
+    else if (changed > cur.size * pref("sens", "0.03").toFloat()) { lastMotion = now; if (rec == null) record() }
     else if (rec != null && now - lastMotion > pref("post", "10").toInt() * 1000L) rec?.stop()
     val battery = getSystemService(BatteryManager::class.java)
     if (battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) < 15 && !battery.isCharging) disarm("Низкий заряд")
   }
 
+  private val always get() = pref("mode", "motion") == "always"
   private val limit get() = pref("limit", "5").toLong() * 1_000_000_000L
-  private fun clips() = DocumentFile.fromTreeUri(this, Uri.parse(pref("folder", "")))!!.listFiles()
-    .filter { it.name?.startsWith("FreeCam_") == true }.sortedBy { it.lastModified() }
-
   /** Frees space down to target; false if nothing could be deleted. */
-  private fun trim(target: Long, keep: Uri?): Boolean {
+  private fun trim(target: Long, keep: String?): Boolean {
     var deleted = false
     for (c in clips()) {
       if (used <= target) break
-      if (c.uri == keep) continue
-      val size = c.length()
-      if (c.delete()) { used -= size; deleted = true }
+      if (keep != null && c.name.startsWith(keep)) continue
+      if (delete(c)) { used -= c.size; deleted = true }
     }
     return deleted
   }
@@ -102,13 +102,23 @@ class CamService : LifecycleService() {
   private fun record() {
     val v = video ?: return
     try {
-      used = clips().sumOf { it.length() }
+      used = clips().sumOf { it.size }
       val deleting = pref("full", "delete") == "delete"
       if (deleting) trim(limit * 9 / 10, null) else if (used >= limit) return disarm("Память заполнена")
       val name = "FreeCam_" + SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-      val doc = DocumentFile.fromTreeUri(this, Uri.parse(pref("folder", "")))!!.createFile("video/mp4", name)!!
-      val pfd = contentResolver.openFileDescriptor(doc.uri, "rw")!!
-      var pending = v.output.prepareRecording(this, FileDescriptorOutputOptions.Builder(pfd).build())
+      val folder = prefs.getString("folder", null)
+      var pfd: ParcelFileDescriptor? = null
+      var pending = if (folder == null) v.output.prepareRecording(this, MediaStoreOutputOptions
+        .Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        .setContentValues(ContentValues().apply {
+          put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.mp4")
+          put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+          put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/FreeCam") }).build())
+      else {
+        val doc = DocumentFile.fromTreeUri(this, Uri.parse(folder))!!.createFile("video/mp4", name)!!
+        pfd = contentResolver.openFileDescriptor(doc.uri, "rw")!!
+        v.output.prepareRecording(this, FileDescriptorOutputOptions.Builder(pfd!!).build())
+      }
       if (pref("sound", "1") == "1" && mic()) pending = pending.withAudioEnabled()
       rec = pending.start(main) { e ->
         if (e is VideoRecordEvent.Status) {
@@ -117,13 +127,13 @@ class CamService : LifecycleService() {
           if (s.recordedDurationNanos > 600_000_000_000L) rec?.stop()
           if (used + s.numBytesRecorded > limit) {
             if (!deleting) disarm("Память заполнена")
-            else trim(limit - s.numBytesRecorded - limit / 10, doc.uri)
+            else trim(limit - s.numBytesRecorded - limit / 10, name)
           }
         } else if (e is VideoRecordEvent.Finalize) {
-          pfd.close(); rec = null
+          pfd?.close(); rec = null
           if (e.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
-            if (!deleting || !trim(used - 500_000_000L, doc.uri)) disarm("Память телефона заполнена")
-          } else if (armed) say("Жду движения")
+            if (!deleting || !trim(used - 500_000_000L, name)) disarm("Память телефона заполнена")
+          } else if (armed) say(if (always) "" else "Жду движения")
         }
       }
     } catch (e: Exception) { disarm("Ошибка записи: проверьте папку") }
@@ -150,7 +160,7 @@ class CamService : LifecycleService() {
       rotation.enable(); turn(Surface.ROTATION_0)
       last = null; armed = true
       readyAt = SystemClock.elapsedRealtime() + pref("delay", "10").toInt() * 1000L
-      say("Жду движения (после задержки старта)")
+      say(if (always) "Запись начнётся после задержки" else "Жду движения (после задержки старта)")
     }
     return START_NOT_STICKY
   }

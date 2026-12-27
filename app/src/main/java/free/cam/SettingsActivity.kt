@@ -3,28 +3,75 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.*
-import androidx.preference.*
+import androidx.preference.PreferenceManager
 
 class SettingsActivity : AppCompatActivity() {
+  private val prefs by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
+  private val rows = mutableMapOf<String, Pair<View, Spinner>>()
+  private lateinit var list: LinearLayout
+  private val pick = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) saveFolder(this, it) }
+  private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+  private fun label(t: String) = TextView(this).apply { text = t; textSize = 16f; gravity = Gravity.CENTER_VERTICAL; minHeight = dp(52) }
+
+  private fun choice(key: String, title: String, def: String, options: String) {
+    val items = options.split("|").map { it.split(":") }
+    val spinner = Spinner(this, Spinner.MODE_DROPDOWN)
+    spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, items.map { it[0] })
+      .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+    spinner.setSelection(items.indexOfFirst { it[1] == prefs.getString(key, def) }.coerceAtLeast(0))
+    spinner.post { spinner.dropDownWidth = spinner.width; spinner.dropDownVerticalOffset = spinner.height }
+    spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+      override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
+        prefs.edit().putString(key, items[i][1]).apply()
+        if (key == "theme") AppCompatDelegate.setDefaultNightMode(items[i][1].toInt())
+        if (key == "orient") applyOrientation()
+        if (key == "mode") enable()
+      }
+      override fun onNothingSelected(p: AdapterView<*>?) {}
+    }
+    val row = LinearLayout(this).apply {
+      gravity = Gravity.CENTER_VERTICAL
+      addView(label(title), LinearLayout.LayoutParams(0, -2, 1f))
+      addView(spinner, LinearLayout.LayoutParams(dp(180), dp(48)))
+    }
+    rows[key] = row to spinner
+    list.addView(row)
+  }
+  private fun enable() {
+    val motion = prefs.getString("mode", "motion") == "motion"
+    for (k in listOf("sens", "post")) rows[k]?.let { it.first.alpha = if (motion) 1f else 0.35f; it.second.isEnabled = motion }
+  }
+  private fun action(title: String, run: () -> Unit) = list.addView(label(title).apply { setOnClickListener { run() } })
+
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
-    if (b == null) supportFragmentManager.beginTransaction().replace(android.R.id.content, Prefs()).commit()
-  }
-  class Prefs : PreferenceFragmentCompat() {
-    private val pick = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) saveFolder(requireContext(), it) }
-    override fun onCreatePreferences(b: Bundle?, root: String?) {
-      setPreferencesFromResource(R.xml.prefs, root)
-      findPreference<Preference>("folder")!!.setOnPreferenceClickListener { pick.launch(null); true }
-      findPreference<Preference>("theme")!!.setOnPreferenceChangeListener { _, v ->
-        AppCompatDelegate.setDefaultNightMode((v as String).toInt()); true }
-      findPreference<Preference>("battery")!!.setOnPreferenceClickListener {
-        AlertDialog.Builder(requireContext()).setTitle("Убрать экономию батареи")
-          .setMessage("Samsung: Батарея → Без ограничений\n\nXiaomi: Контроль активности → Нет ограничений, включить Автозапуск\n\nHuawei: Батарея → Запуск приложений → FreeCam → вручную\n\nДругие: Батарея → Без ограничений\n\nНазвания пунктов зависят от прошивки.")
-          .setPositiveButton("Открыть настройки") { _, _ ->
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:free.cam"))) }.show()
-        true }
+    applyOrientation()
+    list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(16)) }
+    setContentView(ScrollView(this).apply { addView(list) })
+    choice("quality", "Качество видео", "1080", "480p:480|720p:720|1080p:1080|4K:2160")
+    choice("sound", "Звук", "1", "Включён:1|Выключен:0")
+    choice("orient", "Ориентация", "sensor", "Горизонтально:land|Вертикально:port|По телефону:sensor")
+    choice("delay", "Задержка старта", "10", "Нет:0|10 с:10|30 с:30")
+    choice("mode", "Режим записи", "motion", "По движению:motion|Постоянно:always")
+    choice("sens", "Чувствительность", "0.03", "Низкая:0.08|Средняя:0.03|Высокая:0.01")
+    choice("post", "После движения", "10", "10 с:10|30 с:30")
+    choice("limit", "Лимит памяти", "5", "1 ГБ:1|5 ГБ:5|10 ГБ:10|20 ГБ:20|50 ГБ:50")
+    choice("full", "Лимит заполнен", "delete", "Удалять старые:delete|Остановить:stop")
+    choice("theme", "Тема", "-1", "Системная:-1|Светлая:1|Тёмная:2")
+    enable()
+    action("Выбрать другую папку") { pick.launch(null) }
+    action("Папка по умолчанию (Movies/FreeCam)") { prefs.edit().remove("folder").apply()
+      Toast.makeText(this, "Movies/FreeCam", Toast.LENGTH_SHORT).show() }
+    action("Батарея и инструкция") {
+      AlertDialog.Builder(this).setTitle("Убрать экономию батареи")
+        .setMessage("Xiaomi, Redmi: Контроль активности → Нет ограничений, включить Автозапуск\n\nSamsung: Батарея → Без ограничений\n\nHuawei: Батарея → Запуск приложений → вручную")
+        .setPositiveButton("Открыть настройки") { _, _ ->
+          startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:free.cam"))) }.show()
     }
   }
 }
