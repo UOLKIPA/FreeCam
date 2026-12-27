@@ -23,7 +23,7 @@ import androidx.preference.PreferenceManager
 class MainActivity : AppCompatActivity() {
   private var svc: CamService? = null
   private lateinit var view: PreviewView
-  private lateinit var button: Button
+  private lateinit var button: Tile
   private lateinit var status: TextView
   private val prefs by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
   private val read = if (Build.VERSION.SDK_INT >= 33) READ_MEDIA_VIDEO else READ_EXTERNAL_STORAGE
@@ -34,7 +34,11 @@ class MainActivity : AppCompatActivity() {
   private val perms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
     if (granted(CAMERA)) { svc?.configure(); thumb(); if (it.isNotEmpty()) status.text = "Нажмите кнопку для запуска" }
     else status.text = "Нужен доступ к камере" }
-  private lateinit var gear: TextView
+  private lateinit var gear: Tile
+  private lateinit var sun: Tile
+  private lateinit var lamp: Tile
+  private lateinit var info: TextView
+  private lateinit var note: TextView
   private lateinit var gallery: ImageView
   private val displays = object : DisplayManager.DisplayListener {
     override fun onDisplayAdded(id: Int) {}
@@ -47,21 +51,36 @@ class MainActivity : AppCompatActivity() {
     val side = r == Surface.ROTATION_90 || r == Surface.ROTATION_270
     val edge = when (r) { Surface.ROTATION_90 -> Gravity.RIGHT; Surface.ROTATION_270 -> Gravity.LEFT
       Surface.ROTATION_180 -> Gravity.TOP; else -> Gravity.BOTTOM }
-    fun put(v: View, size: Int, along: Int, shift: Int) {
+    fun put(v: View, size: Int, along: Int, x: Int, y: Int) {
       val m = dp(40 + (84 - size) / 2)
       v.layoutParams = FrameLayout.LayoutParams(dp(size), dp(size), edge or along).apply { setMargins(m, m, m, m) }
-      v.translationY = dp(shift).toFloat()
+      v.translationX = dp(x).toFloat(); v.translationY = dp(y).toFloat()
     }
     val mid = if (side) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
-    put(button, 84, mid, 0)
-    put(gear, 56, if (side) mid else Gravity.RIGHT, if (side) -110 else 0)
-    put(gallery, 56, if (side) mid else Gravity.LEFT, if (side) 110 else 0)
+    val right = if (side) mid else Gravity.RIGHT
+    // 56 dp buttons with 16 dp between them: a column in portrait, a row in landscape
+    val dir = if (r == Surface.ROTATION_270) 1 else -1
+    listOf(gear, sun, lamp).forEachIndexed { i, v ->
+      put(v, 56, right, if (side) dir * 72 * i else 0, if (side) -110 else -72 * i) }
+    put(button, 84, mid, 0, 0)
+    put(gallery, 56, if (side) mid else Gravity.LEFT, 0, if (side) 110 else 0)
   }
+  private fun flash(t: String) {
+    note.text = t; note.animate().cancel(); note.alpha = 1f
+    note.animate().alpha(0f).setStartDelay(1800).setDuration(600)
+  }
+  private fun keepOn() {
+    val on = prefs.getString("awake", "0") == "1"
+    val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+    if (on) window.addFlags(flag) else window.clearFlags(flag)
+    sun.on = on
+  }
+
   private val conn = object : ServiceConnection {
     override fun onServiceConnected(n: ComponentName?, b: IBinder?) {
       val s = (b as CamService.B).service; svc = s
       s.listener = { on, text -> paint(on); status.text = text }
-      s.attach(view.surfaceProvider); paint(s.armed)
+      s.attach(view.surfaceProvider); paint(s.armed); lamp.on = s.torch
       s.rotate(display?.rotation ?: Surface.ROTATION_0)
       if (granted(CAMERA)) s.configure()
       if (!asked && (!granted(CAMERA) || !granted(read))) { asked = true
@@ -83,21 +102,28 @@ class MainActivity : AppCompatActivity() {
     window.attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     WindowCompat.getInsetsController(window, window.decorView).apply {
       isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
-    button = Button(this).apply { contentDescription = "Включить или выключить"; setOnClickListener { toggle() } }
-    status = TextView(this).apply { setTextColor(Color.WHITE); setShadowLayer(6f, 0f, 0f, Color.BLACK); gravity = Gravity.CENTER }
-    fun square() = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0x99000000.toInt()); setStroke(dp(1), Color.WHITE) }
-    gear = TextView(this).apply { text = "⚙"; textSize = 28f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-      contentDescription = "Настройки"; background = square()
-      setOnClickListener {
-        if (svc?.armed == true) Toast.makeText(this@MainActivity, "Сначала остановите запись", Toast.LENGTH_SHORT).show()
-        else startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) } }
-    gallery = ImageView(this).apply { contentDescription = "Ролики"; background = square(); clipToOutline = true
+    fun text() = TextView(this).apply { setTextColor(Color.WHITE); setShadowLayer(6f, 0f, 0f, Color.BLACK); gravity = Gravity.CENTER }
+    info = text().apply { textSize = 12f }; status = text(); note = text().apply { alpha = 0f }
+    button = Tile(this, "play").apply { contentDescription = "Включить или выключить"; filterTouchesWhenObscured = true
+      setOnClickListener { toggle() } }
+    gear = Tile(this, "gear").apply { contentDescription = "Настройки"; setOnClickListener {
+      if (svc?.armed == true) flash("Сначала остановите запись")
+      else startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) } }
+    sun = Tile(this, "sun").apply { contentDescription = "Экран всегда включён"; setOnClickListener {
+      prefs.edit().putString("awake", if (on) "0" else "1").apply(); keepOn()
+      flash(if (on) "Экран всегда включён: вкл" else "Экран всегда включён: выкл") } }
+    lamp = Tile(this, "bulb").apply { contentDescription = "Подсветка"; setOnClickListener {
+      val s = svc
+      if (s != null && s.light(!on)) { on = !on; flash(if (on) "Подсветка: вкл" else "Подсветка: выкл") }
+      else flash("Подсветка недоступна") } }
+    fun frame() = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.WHITE) }
+    gallery = ImageView(this).apply { contentDescription = "Ролики"; background = frame(); foreground = frame(); clipToOutline = true
       scaleType = ImageView.ScaleType.CENTER_CROP
       setOnClickListener { startActivity(Intent(this@MainActivity, GalleryActivity::class.java)) } }
-    button.filterTouchesWhenObscured = true
+    val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(info); addView(status); addView(note) }
     val controls = FrameLayout(this).apply {
-      addView(status, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(16) })
-      addView(gear); addView(gallery); addView(button)
+      addView(texts, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(8) })
+      addView(gear); addView(sun); addView(lamp); addView(gallery); addView(button)
       setOnApplyWindowInsetsListener { v, i ->
         val e = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         v.setPadding(e.left, e.top, e.right, e.bottom); i }
@@ -108,8 +134,8 @@ class MainActivity : AppCompatActivity() {
     place()
     paint(false)
   }
-  private fun paint(on: Boolean) { button.background = GradientDrawable().apply {
-    shape = GradientDrawable.OVAL; setColor(Color.WHITE); if (on) setStroke(dp(6), Color.RED) }
+  private fun paint(on: Boolean) {
+    button.icon = if (on) "stop" else "play"
     if (::gear.isInitialized) gear.alpha = if (on) 0.35f else 1f
     val s = svc
     if (on && s != null) requestedOrientation = when (s.rot) {
@@ -141,8 +167,10 @@ class MainActivity : AppCompatActivity() {
   override fun onStart() {
     super.onStart()
     applyOrientation()
-    val on = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-    if (prefs.getString("awake", "0") == "1") window.addFlags(on) else window.clearFlags(on)
+    keepOn()
+    val q = prefs.getString("quality", "720")!!
+    info.text = (if (q == "2160") "4K" else "${q}p") + " · " + prefs.getString("fps", "30") + " кадров/с · звук " +
+      (if (prefs.getString("sound", "1") == "1") "вкл" else "выкл")
     getSystemService(DisplayManager::class.java).registerDisplayListener(displays, null)
     place()
     thumb()

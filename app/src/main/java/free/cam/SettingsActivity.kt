@@ -29,7 +29,7 @@ class SettingsActivity : AppCompatActivity() {
       override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
         prefs.edit().putString(key, items[i][1]).apply()
         if (key == "theme") AppCompatDelegate.setDefaultNightMode(items[i][1].toInt())
-        if (key == "orient") applyOrientation()
+        if (key == "full") except?.visibility = if (i == 0) View.VISIBLE else View.GONE
         if (key == "mode") enable()
       }
       override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -50,6 +50,7 @@ class SettingsActivity : AppCompatActivity() {
   private fun action(title: String, run: () -> Unit) = list.addView(label(title).apply { setOnClickListener { run() } })
 
   private var zone: View? = null
+  private var except: TextView? = null
   private fun zoneRow() {
     zone = label("Зона движения  ›").apply { setOnClickListener {
       val names = arrayOf("Верх слева", "Верх по центру", "Верх справа", "Середина слева", "Центр", "Середина справа", "Низ слева", "Низ по центру", "Низ справа")
@@ -73,7 +74,6 @@ class SettingsActivity : AppCompatActivity() {
     choice("quality", "Качество видео", "720", "480p:480|720p:720|1080p:1080|4K:2160")
     choice("fps", "Кадров в секунду", "30", "30:30|60:60")
     choice("sound", "Звук", "1", "Включён:1|Выключен:0")
-    choice("orient", "Ориентация", "sensor", "Горизонтально:land|Вертикально:port|По телефону:sensor")
     choice("delay", "Задержка старта", "0", "Нет:0|10 с:10|30 с:30")
     choice("mode", "Режим записи", "motion", "По движению:motion|Постоянно:always")
     choice("sens", "Чувствительность", "0.03", "Низкая:0.08|Средняя:0.03|Высокая:0.01")
@@ -81,8 +81,10 @@ class SettingsActivity : AppCompatActivity() {
     zoneRow()
     choice("limit", "Лимит памяти", "5", "Без ограничений:0|1 ГБ:1|5 ГБ:5|10 ГБ:10|20 ГБ:20|50 ГБ:50")
     choice("full", "Лимит заполнен", "delete", "Удалять старые:delete|Остановить:stop")
+    except = TextView(this).apply { text = "кроме избранного"; textSize = 12f; alpha = 0.55f; gravity = Gravity.END
+      setPadding(0, 0, dp(12), dp(4)) }
+    list.addView(except)
     choice("stamp", "Дата и время на видео", "1", "Выключено:0|Включено:1")
-    choice("awake", "Не гасить экран", "0", "Выключено:0|Включено:1")
     choice("theme", "Тема", "-1", "Системная:-1|Светлая:1|Тёмная:2")
     enable()
     action("Выбрать другую папку") { pick.launch(null) }

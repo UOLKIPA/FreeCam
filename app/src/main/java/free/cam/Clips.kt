@@ -40,10 +40,7 @@ fun Context.delete(c: Clip): Boolean =
   try { c.doc?.delete() ?: (contentResolver.delete(c.uri, null, null) > 0) } catch (e: Exception) { false }
 
 fun Activity.applyOrientation() {
-  requestedOrientation = when (PreferenceManager.getDefaultSharedPreferences(this).getString("orient", "sensor")) {
-    "land" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-    "port" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-    else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR }
+  requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
 }
 
 fun Activity.themedBars() {
@@ -63,3 +60,10 @@ fun Context.thumbnail(uri: Uri, size: Int): Bitmap? =
     try { val m = MediaMetadataRetriever(); m.setDataSource(this, uri)
       val b = m.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, size * 16 / 9, size * 16 / 9)
       m.release(); b } catch (e2: Exception) { null } }
+fun Context.favorites(): Set<String> =
+  PreferenceManager.getDefaultSharedPreferences(this).getStringSet("fav", emptySet())!!.toSet()
+fun Context.toggleFavorite(name: String) {
+  val now = favorites()
+  PreferenceManager.getDefaultSharedPreferences(this).edit()
+    .putStringSet("fav", if (name in now) now - name else now + name).apply()
+}

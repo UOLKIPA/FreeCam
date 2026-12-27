@@ -35,7 +35,15 @@ class CamService : LifecycleService() {
   private val main by lazy { ContextCompat.getMainExecutor(this) }
   private val preview = Preview.Builder().build()
   private var video: VideoCapture<Recorder>? = null
-  private var rec: Recording? = null
+  @Volatile private var rec: Recording? = null
+  private var camera: Camera? = null
+  private var sensor = 90
+  var torch = false; private set
+  fun light(v: Boolean): Boolean {
+    val c = camera ?: return false
+    if (!c.cameraInfo.hasFlashUnit()) return false
+    torch = v; c.cameraControl.enableTorch(v); return true
+  }
   private var last: ByteArray? = null
   private var analyzer: ImageAnalysis? = null
   private var lastFrame = 0L
@@ -70,7 +78,9 @@ class CamService : LifecycleService() {
         effect = if (pref("stamp", "1") == "1") stamp() else null
         val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(v).addUseCase(analysis)
         effect?.let { group.addEffect(it) }
-        f.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group.build())
+        val c = f.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group.build())
+        camera = c; sensor = c.cameraInfo.sensorRotationDegrees
+        if (torch) c.cameraControl.enableTorch(true)
         last = null
         readyAt = maxOf(readyAt, SystemClock.elapsedRealtime() + 2000)
         video = v
@@ -117,23 +127,33 @@ class CamService : LifecycleService() {
     setOnDrawListener { f ->
       val c = f.overlayCanvas
       c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-      val r = f.cropRect
-      val flat = f.rotationDegrees % 180 == 0
-      val w = if (flat) r.width() else r.height()
-      val h = if (flat) r.height() else r.width()
-      paint.textSize = minOf(w, h) / 30f
-      c.save()
-      c.translate(r.exactCenterX(), r.exactCenterY())
-      c.rotate(-f.rotationDegrees.toFloat())
-      c.drawText(time.format(Date()), -w / 2f + paint.textSize, h / 2f - paint.textSize, paint)
-      c.restore()
+      // the date belongs to the video only, so nothing is drawn while nothing is recorded
+      if (rec != null) {
+        val r = f.cropRect
+        // computed from the locked rotation: the shared stream does not report it reliably
+        val deg = (sensor - rot * 90 + 360) % 360
+        val fullW = (if (deg % 180 == 0) r.width() else r.height()).toFloat()
+        val fullH = (if (deg % 180 == 0) r.height() else r.width()).toFloat()
+        val aspect = if (rot % 2 == 0) 9f / 16 else 16f / 9
+        val w = minOf(fullW, fullH * aspect)
+        val h = minOf(fullH, fullW / aspect)
+        paint.textSize = minOf(w, h) / 30f
+        c.save()
+        c.translate(r.exactCenterX(), r.exactCenterY())
+        c.rotate(-deg.toFloat())
+        c.drawText(time.format(Date()), -w / 2 + paint.textSize, h / 2 - paint.textSize, paint)
+        c.restore()
+      }
       true
     }
   }
+
   /** Frees space down to target; false if nothing could be deleted. */
   private fun trim(target: Long, keep: String?): Boolean {
     var deleted = false
+    val keepers = favorites()
     for (c in clips()) {
+      if (c.name in keepers) continue
       if (used <= target) break
       if (keep != null && c.name.startsWith(keep)) continue
       if (delete(c)) { used -= c.size; deleted = true }

@@ -18,11 +18,19 @@ class GalleryActivity : AppCompatActivity() {
   override fun onStart() { super.onStart(); show() }
   override fun onDestroy() { io.shutdownNow(); super.onDestroy() }
 
+  private var onlyFavorites = false
   private fun show() {
     val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     setContentView(ScrollView(this).apply { addView(page) })
-    val all = try { clips().reversed().take(200) } catch (e: Exception) { emptyList() }
-    if (all.isEmpty()) page.addView(TextView(this).apply { text = "Роликов пока нет"; gravity = Gravity.CENTER; setPadding(0, 80, 0, 0) })
+    val night = resources.configuration.uiMode and 0x30 == 0x20
+    val ink = if (night) -1 else 0xFF222222.toInt()
+    val size = (48 * resources.displayMetrics.density).toInt()
+    val filter = Tile(this, "star", ink).apply { contentDescription = "Только избранное"; on = onlyFavorites
+      setOnClickListener { onlyFavorites = !onlyFavorites; show() } }
+    page.addView(filter, LinearLayout.LayoutParams(size, size).apply { gravity = Gravity.END; setMargins(0, 16, 24, 0) })
+    val fav = favorites()
+    val all = try { clips().reversed().filter { !onlyFavorites || it.name in fav }.take(200) } catch (e: Exception) { emptyList() }
+    if (all.isEmpty()) page.addView(TextView(this).apply { text = if (onlyFavorites) "В избранном пока пусто" else "Роликов пока нет"; gravity = Gravity.CENTER; setPadding(0, 80, 0, 0) })
     val width = resources.displayMetrics.widthPixels
     val columns = (width / (110 * resources.displayMetrics.density)).toInt().coerceAtLeast(3)
     val cell = width / columns
@@ -38,6 +46,9 @@ class GalleryActivity : AppCompatActivity() {
           contentDescription = c.name; setPadding(2, 2, 2, 2)
           addView(image)
           addView(length, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
+          addView(TextView(this@GalleryActivity).apply { textSize = 26f; setTextColor(-1); setShadowLayer(6f, 0f, 0f, 0xFF000000.toInt())
+            text = if (c.name in fav) "★" else "☆"; contentDescription = "Избранное"; setPadding(12, 0, 24, 12)
+            setOnClickListener { toggleFavorite(c.name); show() } }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
           setOnClickListener { send(Intent(Intent.ACTION_VIEW).setDataAndType(c.uri, "video/mp4")) }
           setOnLongClickListener { menu(c); true }
         }
