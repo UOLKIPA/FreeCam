@@ -52,7 +52,20 @@ class SettingsActivity : AppCompatActivity() {
   private var zone: View? = null
   private var except: TextView? = null
   private fun zoneRow() {
-    val pickZone = label("выбрать ▾").apply { setPadding(dp(8), 0, 0, 0); setOnClickListener {
+    // a real spinner, so it looks exactly like its neighbours; a tap opens the grid dialog instead of a list
+    val pickZone = object : Spinner(this@SettingsActivity, Spinner.MODE_DROPDOWN) {
+      override fun performClick(): Boolean { zoneDialog(); return true }
+    }
+    pickZone.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, listOf("Выбрать"))
+    zone = pickZone
+    val row = LinearLayout(this).apply {
+      gravity = Gravity.CENTER_VERTICAL
+      addView(label("Зона движения"), LinearLayout.LayoutParams(0, -2, 1f))
+      addView(pickZone, LinearLayout.LayoutParams(dp(180), dp(48)))
+    }
+    list.addView(row)
+  }
+  private fun zoneDialog() {
       val names = arrayOf("Верх слева", "Верх по центру", "Верх справа", "Середина слева", "Центр", "Середина справа", "Низ слева", "Низ по центру", "Низ справа")
       val saved = prefs.getString("zone", "111111111")!!
       val on = BooleanArray(9) { saved[it] == '1' }
@@ -61,13 +74,6 @@ class SettingsActivity : AppCompatActivity() {
         .setPositiveButton("Готово") { _, _ -> if (on.any { it })
           prefs.edit().putString("zone", on.joinToString("") { if (it) "1" else "0" }).apply() }
         .setNegativeButton("Отмена", null).show()
-    } }
-    zone = pickZone
-    val row = LinearLayout(this).apply {
-      addView(label("Зона движения"), LinearLayout.LayoutParams(0, -2, 1f))
-      addView(pickZone, LinearLayout.LayoutParams(dp(180), dp(52)))
-    }
-    list.addView(row)
   }
 
   override fun onCreate(b: Bundle?) {
@@ -80,6 +86,7 @@ class SettingsActivity : AppCompatActivity() {
     choice("fps", "Кадров в секунду", "30", "30:30|60:60")
     choice("sound", "Звук", "1", "Включён:1|Выключен:0")
     choice("delay", "Задержка старта", "0", "Нет:0|10 с:10|30 с:30")
+    choice("split", "Длина ролика", "10", "5 мин:5|10 мин:10|15 мин:15")
     choice("mode", "Режим записи", "motion", "По движению:motion|Постоянно:always")
     choice("sens", "Чувствительность", "0.03", "Низкая:0.08|Средняя:0.03|Высокая:0.01")
     choice("post", "После движения", "10", "10 с:10|30 с:30")

@@ -165,7 +165,7 @@ class CamService : LifecycleService() {
         if (e is VideoRecordEvent.Status && armed) {
           val s = e.recordingStats
           say("● " + s.recordedDurationNanos / 1_000_000_000 + " с")
-          if (s.recordedDurationNanos > 600_000_000_000L) rec?.stop()
+          if (s.recordedDurationNanos > pref("split", "10").toLong() * 60_000_000_000L) rec?.stop()
           if (used + s.numBytesRecorded > limit) {
             if (!deleting) disarm("Память заполнена")
             else trim(limit - s.numBytesRecorded - 200_000_000L, name)
