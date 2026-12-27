@@ -45,24 +45,43 @@ class SettingsActivity : AppCompatActivity() {
   private fun enable() {
     val motion = prefs.getString("mode", "motion") == "motion"
     for (k in listOf("sens", "post")) rows[k]?.let { it.first.alpha = if (motion) 1f else 0.35f; it.second.isEnabled = motion }
+    zone?.let { it.alpha = if (motion) 1f else 0.35f; it.isEnabled = motion }
   }
   private fun action(title: String, run: () -> Unit) = list.addView(label(title).apply { setOnClickListener { run() } })
+
+  private var zone: View? = null
+  private fun zoneRow() {
+    zone = label("Зона движения  ›").apply { setOnClickListener {
+      val names = arrayOf("Верх слева", "Верх по центру", "Верх справа", "Середина слева", "Центр", "Середина справа", "Низ слева", "Низ по центру", "Низ справа")
+      val saved = prefs.getString("zone", "111111111")!!
+      val on = BooleanArray(9) { saved[it] == '1' }
+      AlertDialog.Builder(this@SettingsActivity).setTitle("Где следить за движением")
+        .setMultiChoiceItems(names, on) { _, i, v -> on[i] = v }
+        .setPositiveButton("Готово") { _, _ -> if (on.any { it })
+          prefs.edit().putString("zone", on.joinToString("") { if (it) "1" else "0" }).apply() }
+        .setNegativeButton("Отмена", null).show()
+    } }
+    list.addView(zone!!)
+  }
 
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
     applyOrientation()
+    themedBars()
     list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(16)) }
     setContentView(ScrollView(this).apply { addView(list) })
-    choice("quality", "Качество видео", "1080", "480p:480|720p:720|1080p:1080|4K:2160")
+    choice("quality", "Качество видео", "720", "480p:480|720p:720|1080p:1080|4K:2160")
+    choice("fps", "Кадров в секунду", "30", "30:30|60:60")
     choice("sound", "Звук", "1", "Включён:1|Выключен:0")
     choice("orient", "Ориентация", "sensor", "Горизонтально:land|Вертикально:port|По телефону:sensor")
-    choice("delay", "Задержка старта", "10", "Нет:0|10 с:10|30 с:30")
+    choice("delay", "Задержка старта", "0", "Нет:0|10 с:10|30 с:30")
     choice("mode", "Режим записи", "motion", "По движению:motion|Постоянно:always")
     choice("sens", "Чувствительность", "0.03", "Низкая:0.08|Средняя:0.03|Высокая:0.01")
     choice("post", "После движения", "10", "10 с:10|30 с:30")
+    zoneRow()
     choice("limit", "Лимит памяти", "5", "Без ограничений:0|1 ГБ:1|5 ГБ:5|10 ГБ:10|20 ГБ:20|50 ГБ:50")
     choice("full", "Лимит заполнен", "delete", "Удалять старые:delete|Остановить:stop")
-    choice("stamp", "Дата и время на видео", "0", "Выключено:0|Включено:1")
+    choice("stamp", "Дата и время на видео", "1", "Выключено:0|Включено:1")
     choice("awake", "Не гасить экран", "0", "Выключено:0|Включено:1")
     choice("theme", "Тема", "-1", "Системная:-1|Светлая:1|Тёмная:2")
     enable()
@@ -71,7 +90,11 @@ class SettingsActivity : AppCompatActivity() {
       Toast.makeText(this, "Movies/FreeCam", Toast.LENGTH_SHORT).show() }
     action("Батарея и инструкция") {
       AlertDialog.Builder(this).setTitle("Убрать экономию батареи")
-        .setMessage("Xiaomi, Redmi: Контроль активности → Нет ограничений, включить Автозапуск\n\nSamsung: Батарея → Без ограничений\n\nHuawei: Батарея → Запуск приложений → вручную")
+        .setMessage(when (android.os.Build.MANUFACTURER.lowercase()) {
+          "xiaomi", "redmi", "poco" -> "1. Нажмите «Открыть настройки».\n2. Контроль активности (Экономия заряда) → Нет ограничений.\n3. Включите «Автозапуск»."
+          "samsung" -> "Открыть настройки → Батарея → Без ограничений."
+          "huawei", "honor" -> "Батарея → Запуск приложений → FreeCam → вручную, включить всё."
+          else -> "Открыть настройки → Батарея → Без ограничений." })
         .setPositiveButton("Открыть настройки") { _, _ ->
           startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:free.cam"))) }.show()
     }

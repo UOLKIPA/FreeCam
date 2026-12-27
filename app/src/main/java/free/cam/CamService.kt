@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.*
+import android.util.Range
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
@@ -37,6 +38,7 @@ class CamService : LifecycleService() {
   private var video: VideoCapture<Recorder>? = null
   private var rec: Recording? = null
   private var last: ByteArray? = null
+  private var analyzer: ImageAnalysis? = null
   private var lastFrame = 0L
   private var lastMotion = 0L
   private var readyAt = 0L
@@ -48,7 +50,7 @@ class CamService : LifecycleService() {
       turn(when (a) { in 45..134 -> Surface.ROTATION_270; in 135..224 -> Surface.ROTATION_180
         in 225..314 -> Surface.ROTATION_90; else -> Surface.ROTATION_0 })
     } } }
-  private fun turn(r: Int) { video?.targetRotation = when (pref("orient", "sensor")) {
+  private fun turn(r: Int) { analyzer?.targetRotation = r; video?.targetRotation = when (pref("orient", "sensor")) {
     "port" -> Surface.ROTATION_0; "land" -> Surface.ROTATION_90; else -> r } }
 
   override fun onBind(intent: Intent): IBinder { super.onBind(intent); return B() }
@@ -59,15 +61,18 @@ class CamService : LifecycleService() {
     val f = ProcessCameraProvider.getInstance(this)
     f.addListener({
       if (rec != null) return@addListener
-      val q = when (pref("quality", "1080")) { "480" -> Quality.SD; "720" -> Quality.HD; "2160" -> Quality.UHD; else -> Quality.FHD }
-      val v = VideoCapture.withOutput(Recorder.Builder()
+      val q = when (pref("quality", "720")) { "480" -> Quality.SD; "720" -> Quality.HD; "2160" -> Quality.UHD; else -> Quality.FHD }
+      val fps = pref("fps", "30").toInt()
+      val v = VideoCapture.Builder(Recorder.Builder()
         .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(q))).build())
+        .setTargetFrameRate(Range(fps, fps)).build()
       val analysis = ImageAnalysis.Builder().build()
+      analyzer = analysis
       analysis.setAnalyzer(main) { frame(it) }
       try {
         f.get().unbindAll()
         effect?.close()
-        effect = if (pref("stamp", "0") == "1") stamp() else null
+        effect = if (pref("stamp", "1") == "1") stamp() else null
         val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(v).addUseCase(analysis)
         effect?.let { group.addEffect(it) }
         f.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group.build())
@@ -85,12 +90,21 @@ class CamService : LifecycleService() {
     val p = img.planes[0]
     val w = img.width / 12
     val cur = ByteArray(w * (img.height / 12)) { p.buffer.get((it / w) * 12 * p.rowStride + (it % w) * 12 * p.pixelStride) }
+    val turned = img.imageInfo.rotationDegrees
     img.close()
+    // zone: 3x3 cells of the picture as the person sees it
+    val zone = pref("zone", "111111111")
+    val rows = cur.size / w
+    val active = BooleanArray(cur.size) {
+      val u = (it % w + 0.5f) / w; val t = (it / w + 0.5f) / rows
+      val (x, y) = when (turned) { 90 -> 1 - t to u; 270 -> t to 1 - u; 180 -> 1 - u to 1 - t; else -> u to t }
+      zone[(y * 3).toInt() * 3 + (x * 3).toInt()] == '1'
+    }
     val old = last; last = cur
     if (now < readyAt || old == null || old.size != cur.size) return
-    val changed = cur.indices.count { abs((cur[it].toInt() and 255) - (old[it].toInt() and 255)) > 25 }
+    val changed = cur.indices.count { active[it] && abs((cur[it].toInt() and 255) - (old[it].toInt() and 255)) > 25 }
     if (always) { if (rec == null) record() }
-    else if (changed > cur.size * pref("sens", "0.03").toFloat()) { lastMotion = now; if (rec == null) record() }
+    else if (changed > active.count { it } * pref("sens", "0.03").toFloat()) { lastMotion = now; if (rec == null) record() }
     else if (rec != null && now - lastMotion > pref("post", "10").toInt() * 1000L) rec?.stop()
     val battery = getSystemService(BatteryManager::class.java)
     if (battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) < 15 && !battery.isCharging) disarm("Низкий заряд")
@@ -101,7 +115,8 @@ class CamService : LifecycleService() {
   private var effect: OverlayEffect? = null
   private val painter by lazy { HandlerThread("stamp").apply { start() } }
 
-  private fun stamp() = OverlayEffect(CameraEffect.VIDEO_CAPTURE, 0, Handler(painter.looper)) {}.apply {
+  private fun stamp() = OverlayEffect(CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE, 0, Handler(painter.looper)) {
+    main.execute { say("Не удалось добавить дату на видео") } }.apply {
     val time = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; setShadowLayer(6f, 0f, 0f, Color.BLACK) }
     setOnDrawListener { f ->
@@ -198,7 +213,7 @@ class CamService : LifecycleService() {
       wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freecam:rec").apply { acquire() }
       rotation.enable(); turn(Surface.ROTATION_0)
       last = null; armed = true
-      readyAt = SystemClock.elapsedRealtime() + pref("delay", "10").toInt() * 1000L
+      readyAt = SystemClock.elapsedRealtime() + pref("delay", "0").toInt() * 1000L
       say(if (always) "Запись начнётся после задержки" else "Жду движения (после задержки старта)")
     }
     return START_NOT_STICKY

@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
-import android.util.Size
 import android.view.Surface
 import android.view.View
 import kotlin.concurrent.thread
@@ -26,8 +25,13 @@ class MainActivity : AppCompatActivity() {
   private lateinit var button: Button
   private lateinit var status: TextView
   private val prefs by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
+  private val read = if (Build.VERSION.SDK_INT >= 33) READ_MEDIA_VIDEO else READ_EXTERNAL_STORAGE
+  private var asked = false
+  private fun thumb() { thread {
+    val t = try { clips().maxByOrNull { it.time }?.let { thumbnail(it.uri, 200) } } catch (e: Exception) { null }
+    runOnUiThread { gallery.setImageBitmap(t) } } }
   private val perms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-    if (granted(CAMERA)) { svc?.configure(); if (it.isNotEmpty()) status.text = "Нажмите кнопку для запуска" }
+    if (granted(CAMERA)) { svc?.configure(); thumb(); if (it.isNotEmpty()) status.text = "Нажмите кнопку для запуска" }
     else status.text = "Нужен доступ к камере" }
   private lateinit var gear: TextView
   private lateinit var gallery: ImageView
@@ -57,7 +61,9 @@ class MainActivity : AppCompatActivity() {
       val s = (b as CamService.B).service; svc = s
       s.listener = { on, text -> paint(on); status.text = text }
       s.attach(view.surfaceProvider); paint(s.armed)
-      if (granted(CAMERA)) s.configure() else perms.launch(arrayOf(CAMERA, RECORD_AUDIO, POST_NOTIFICATIONS))
+      if (granted(CAMERA)) s.configure()
+      if (!asked && (!granted(CAMERA) || !granted(read))) { asked = true
+        perms.launch(arrayOf(CAMERA, RECORD_AUDIO, POST_NOTIFICATIONS, read)) }
     }
     override fun onServiceDisconnected(n: ComponentName?) { svc = null }
   }
@@ -126,10 +132,7 @@ class MainActivity : AppCompatActivity() {
     if (prefs.getString("awake", "0") == "1") window.addFlags(on) else window.clearFlags(on)
     getSystemService(DisplayManager::class.java).registerDisplayListener(displays, null)
     place()
-    thread {
-      val t = try { clips().maxByOrNull { it.time }?.let { contentResolver.loadThumbnail(it.uri, Size(200, 200), null) } } catch (e: Exception) { null }
-      runOnUiThread { gallery.setImageBitmap(t) }
-    }
+    thumb()
     bindService(Intent(this, CamService::class.java), conn, BIND_AUTO_CREATE)
   }
   override fun onStop() { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displays); svc?.attach(null); svc?.listener = null; unbindService(conn); svc = null; super.onStop() }

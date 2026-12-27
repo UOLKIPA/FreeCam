@@ -2,6 +2,7 @@ package free.cam
 import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.os.Bundle
+import android.provider.MediaStore
 import android.text.format.DateUtils
 import android.util.Size
 import android.view.Gravity
@@ -13,7 +14,7 @@ import java.util.concurrent.Executors
 
 class GalleryActivity : AppCompatActivity() {
   private val io = Executors.newSingleThreadExecutor()
-  override fun onCreate(b: Bundle?) { super.onCreate(b); applyOrientation() }
+  override fun onCreate(b: Bundle?) { super.onCreate(b); applyOrientation(); themedBars() }
   override fun onStart() { super.onStart(); show() }
   override fun onDestroy() { io.shutdownNow(); super.onDestroy() }
 
@@ -43,7 +44,7 @@ class GalleryActivity : AppCompatActivity() {
         grid.addView(box, GridLayout.LayoutParams().apply { this.width = cell; height = cell })
         io.execute {
           try {
-            val t = contentResolver.loadThumbnail(c.uri, Size(cell, cell), null)
+            val t = thumbnail(c.uri, cell)
             runOnUiThread { image.setImageBitmap(t) }
           } catch (e: Exception) {}
           try {
@@ -57,6 +58,7 @@ class GalleryActivity : AppCompatActivity() {
       }
     }
   }
+  override fun onActivityResult(q: Int, r: Int, d: Intent?) { super.onActivityResult(q, r, d); show() }
   private fun send(i: Intent) {
     try { startActivity(i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
     catch (e: Exception) { Toast.makeText(this, "Нет подходящего приложения", Toast.LENGTH_SHORT).show() }
@@ -65,7 +67,11 @@ class GalleryActivity : AppCompatActivity() {
     AlertDialog.Builder(this).setTitle(c.name).setItems(arrayOf("Поделиться", "Удалить")) { _, i ->
       if (i == 0) send(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, c.uri), null))
       else AlertDialog.Builder(this).setMessage("Удалить ролик?").setNegativeButton("Отмена", null)
-        .setPositiveButton("Удалить") { _, _ -> delete(c); show() }.show()
+        .setPositiveButton("Удалить") { _, _ ->
+          // files left from an earlier install need the system's confirmation
+          if (!delete(c) && c.doc == null) startIntentSenderForResult(
+            MediaStore.createDeleteRequest(contentResolver, listOf(c.uri)).intentSender, 1, null, 0, 0, 0)
+          else show() }.show()
     }.show()
   }
 }
