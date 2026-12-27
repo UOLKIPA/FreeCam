@@ -1,6 +1,7 @@
 package free.cam
 import android.Manifest.permission.*
 import android.content.*
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -38,7 +39,7 @@ class MainActivity : AppCompatActivity() {
   private val displays = object : DisplayManager.DisplayListener {
     override fun onDisplayAdded(id: Int) {}
     override fun onDisplayRemoved(id: Int) {}
-    override fun onDisplayChanged(id: Int) { button.post { place() } }
+    override fun onDisplayChanged(id: Int) { button.post { place(); svc?.rotate(display?.rotation ?: Surface.ROTATION_0) } }
   }
   /** The record button stays at the phone's physical bottom edge. */
   private fun place() {
@@ -61,6 +62,7 @@ class MainActivity : AppCompatActivity() {
       val s = (b as CamService.B).service; svc = s
       s.listener = { on, text -> paint(on); status.text = text }
       s.attach(view.surfaceProvider); paint(s.armed)
+      s.rotate(display?.rotation ?: Surface.ROTATION_0)
       if (granted(CAMERA)) s.configure()
       if (!asked && (!granted(CAMERA) || !granted(read))) { asked = true
         perms.launch(arrayOf(CAMERA, RECORD_AUDIO, POST_NOTIFICATIONS, read)) }
@@ -86,7 +88,9 @@ class MainActivity : AppCompatActivity() {
     fun square() = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0x99000000.toInt()); setStroke(dp(1), Color.WHITE) }
     gear = TextView(this).apply { text = "⚙"; textSize = 28f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
       contentDescription = "Настройки"; background = square()
-      setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) } }
+      setOnClickListener {
+        if (svc?.armed == true) Toast.makeText(this@MainActivity, "Сначала остановите запись", Toast.LENGTH_SHORT).show()
+        else startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) } }
     gallery = ImageView(this).apply { contentDescription = "Ролики"; background = square(); clipToOutline = true
       scaleType = ImageView.ScaleType.CENTER_CROP
       setOnClickListener { startActivity(Intent(this@MainActivity, GalleryActivity::class.java)) } }
@@ -105,7 +109,16 @@ class MainActivity : AppCompatActivity() {
     paint(false)
   }
   private fun paint(on: Boolean) { button.background = GradientDrawable().apply {
-    shape = GradientDrawable.OVAL; setColor(Color.WHITE); if (on) setStroke(dp(6), Color.RED) } }
+    shape = GradientDrawable.OVAL; setColor(Color.WHITE); if (on) setStroke(dp(6), Color.RED) }
+    if (::gear.isInitialized) gear.alpha = if (on) 0.35f else 1f
+    val s = svc
+    if (on && s != null) requestedOrientation = when (s.rot) {
+      Surface.ROTATION_90 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+      Surface.ROTATION_270 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+      Surface.ROTATION_180 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+      else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+    else if (s != null) applyOrientation()
+  }
   private fun toggle() {
     val s = svc ?: return
     when {
@@ -115,7 +128,7 @@ class MainActivity : AppCompatActivity() {
     }
   }
   private fun warn() {
-    val go = { startForegroundService(Intent(this, CamService::class.java).setAction("START")); Unit }
+    val go = { svc?.rotate(display?.rotation ?: Surface.ROTATION_0); requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED; startForegroundService(Intent(this, CamService::class.java).setAction("START")); Unit }
     if (prefs.getBoolean("nowarn", false)) return go()
     val box = CheckBox(this).apply { text = "Больше не показывать" }
     AlertDialog.Builder(this).setTitle("Чтобы запись не прерывалась")

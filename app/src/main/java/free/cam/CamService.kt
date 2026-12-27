@@ -14,7 +14,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import androidx.camera.effects.OverlayEffect
-import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -44,14 +43,9 @@ class CamService : LifecycleService() {
   private var readyAt = 0L
   private var used = 0L
   private var wake: PowerManager.WakeLock? = null
-  private val rotation by lazy { object : OrientationEventListener(this) {
-    override fun onOrientationChanged(a: Int) {
-      if (a < 0) return
-      turn(when (a) { in 45..134 -> Surface.ROTATION_270; in 135..224 -> Surface.ROTATION_180
-        in 225..314 -> Surface.ROTATION_90; else -> Surface.ROTATION_0 })
-    } } }
-  private fun turn(r: Int) { analyzer?.targetRotation = r; video?.targetRotation = when (pref("orient", "sensor")) {
-    "port" -> Surface.ROTATION_0; "land" -> Surface.ROTATION_90; else -> r } }
+  /** Screen rotation used for preview, video, date and zone; frozen while armed. */
+  var rot = Surface.ROTATION_0; private set
+  fun rotate(r: Int) { if (!armed && r != rot) { rot = r; configure() } }
 
   override fun onBind(intent: Intent): IBinder { super.onBind(intent); return B() }
   fun attach(p: Preview.SurfaceProvider?) = preview.setSurfaceProvider(p)
@@ -71,6 +65,7 @@ class CamService : LifecycleService() {
       analysis.setAnalyzer(main) { frame(it) }
       try {
         f.get().unbindAll()
+        preview.targetRotation = rot; v.targetRotation = rot; analysis.targetRotation = rot
         effect?.close()
         effect = if (pref("stamp", "1") == "1") stamp() else null
         val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(v).addUseCase(analysis)
@@ -78,7 +73,7 @@ class CamService : LifecycleService() {
         f.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group.build())
         last = null
         readyAt = maxOf(readyAt, SystemClock.elapsedRealtime() + 2000)
-        video = v; turn(Surface.ROTATION_0)
+        video = v
       } catch (e: Exception) { say("Камера не поддерживает это качество") }
     }, main)
   }
@@ -185,6 +180,7 @@ class CamService : LifecycleService() {
           }
         } else if (e is VideoRecordEvent.Finalize) {
           pfd?.close(); rec = null
+          if (!armed) configure()
           if (e.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
             if (!deleting || !trim(used - 500_000_000L, name)) disarm("Память телефона заполнена")
           } else if (armed) say(if (always) "" else "Жду движения")
@@ -211,16 +207,16 @@ class CamService : LifecycleService() {
       if (mic()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
       startForeground(1, n, type)
       wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freecam:rec").apply { acquire() }
-      rotation.enable(); turn(Surface.ROTATION_0)
       last = null; armed = true
-      readyAt = SystemClock.elapsedRealtime() + pref("delay", "0").toInt() * 1000L
+      readyAt = SystemClock.elapsedRealtime() + maxOf(pref("delay", "0").toInt() * 1000L, 1500L)
+      configure() // rebind so that video and date get the locked rotation
       say(if (always) "Запись начнётся после задержки" else "Жду движения (после задержки старта)")
     }
     return START_NOT_STICKY
   }
 
   fun disarm(why: String) {
-    armed = false; rec?.stop(); rotation.disable()
+    armed = false; rec?.stop()
     wake?.let { if (it.isHeld) it.release() }
     say(why)
     stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
