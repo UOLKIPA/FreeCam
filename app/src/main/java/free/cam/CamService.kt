@@ -10,10 +10,6 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.*
 import android.util.Range
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import androidx.camera.effects.OverlayEffect
 import android.view.Surface
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -37,7 +33,6 @@ class CamService : LifecycleService() {
   private var video: VideoCapture<Recorder>? = null
   @Volatile private var rec: Recording? = null
   private var camera: Camera? = null
-  private var sensor = 90
   var torch = false; private set
   fun light(v: Boolean): Boolean {
     val c = camera ?: return false
@@ -74,12 +69,9 @@ class CamService : LifecycleService() {
       try {
         f.get().unbindAll()
         preview.targetRotation = rot; v.targetRotation = rot; analysis.targetRotation = rot
-        effect?.close()
-        effect = if (pref("stamp", "1") == "1") stamp() else null
         val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(v).addUseCase(analysis)
-        effect?.let { group.addEffect(it) }
         val c = f.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group.build())
-        camera = c; sensor = c.cameraInfo.sensorRotationDegrees
+        camera = c
         if (torch) c.cameraControl.enableTorch(true)
         last = null
         readyAt = maxOf(readyAt, SystemClock.elapsedRealtime() + 2000)
@@ -117,35 +109,11 @@ class CamService : LifecycleService() {
 
   private val always get() = pref("mode", "motion") == "always"
   private var limit = 0L
-  private var effect: OverlayEffect? = null
-  private val painter by lazy { HandlerThread("stamp").apply { start() } }
-
-  private fun stamp() = OverlayEffect(CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE, 0, Handler(painter.looper)) {
-    main.execute { say("Не удалось добавить дату на видео") } }.apply {
-    val time = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; setShadowLayer(6f, 0f, 0f, Color.BLACK) }
-    setOnDrawListener { f ->
-      val c = f.overlayCanvas
-      c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-      // the date belongs to the video only, so nothing is drawn while nothing is recorded
-      if (rec != null) {
-        val r = f.cropRect
-        // computed from the locked rotation: the shared stream does not report it reliably
-        val deg = (sensor - rot * 90 + 360) % 360
-        val fullW = (if (deg % 180 == 0) r.width() else r.height()).toFloat()
-        val fullH = (if (deg % 180 == 0) r.height() else r.width()).toFloat()
-        val aspect = if (rot % 2 == 0) 9f / 16 else 16f / 9
-        val w = minOf(fullW, fullH * aspect)
-        val h = minOf(fullH, fullW / aspect)
-        paint.textSize = minOf(w, h) / 30f
-        c.save()
-        c.translate(r.exactCenterX(), r.exactCenterY())
-        c.rotate(-deg.toFloat())
-        c.drawText(time.format(Date()), -w / 2 + paint.textSize, h / 2 - paint.textSize, paint)
-        c.restore()
-      }
-      true
-    }
+  private val stamper by lazy { Stamper(applicationContext) { finishIfIdle() } }
+  private fun finishIfIdle() {
+    if (armed || rec != null || stamper.busy) return
+    wake?.let { if (it.isHeld) it.release() }
+    stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
   }
 
   /** Frees space down to target; false if nothing could be deleted. */
@@ -177,6 +145,9 @@ class CamService : LifecycleService() {
       val name = "FreeCam_" + SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
       val folder = prefs.getString("folder", null)
       var pfd: ParcelFileDescriptor? = null
+      var target: Uri? = null
+      val started = System.currentTimeMillis()
+      val textSize = when (pref("quality", "720")) { "480" -> 18; "1080" -> 40; "2160" -> 80; else -> 28 }
       var pending = if (folder == null) v.output.prepareRecording(this, MediaStoreOutputOptions
         .Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
         .setContentValues(ContentValues().apply {
@@ -185,12 +156,13 @@ class CamService : LifecycleService() {
           put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/FreeCam") }).build())
       else {
         val doc = DocumentFile.fromTreeUri(this, Uri.parse(folder))!!.createFile("video/mp4", name)!!
+        target = doc.uri
         pfd = contentResolver.openFileDescriptor(doc.uri, "rw")!!
         v.output.prepareRecording(this, FileDescriptorOutputOptions.Builder(pfd!!).build())
       }
       if (pref("sound", "1") == "1" && mic()) pending = pending.withAudioEnabled()
       rec = pending.start(main) { e ->
-        if (e is VideoRecordEvent.Status) {
+        if (e is VideoRecordEvent.Status && armed) {
           val s = e.recordingStats
           say("● " + s.recordedDurationNanos / 1_000_000_000 + " с")
           if (s.recordedDurationNanos > 600_000_000_000L) rec?.stop()
@@ -200,10 +172,13 @@ class CamService : LifecycleService() {
           }
         } else if (e is VideoRecordEvent.Finalize) {
           pfd?.close(); rec = null
+          if (e.error == VideoRecordEvent.Finalize.ERROR_NONE && pref("stamp", "1") == "1")
+            stamper.add(target ?: e.outputResults.outputUri, started, textSize)
           if (!armed) configure()
           if (e.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
             if (!deleting || !trim(used - 500_000_000L, name)) disarm("Память телефона заполнена")
           } else if (armed) say(if (always) "" else "Жду движения")
+          finishIfIdle()
         }
       }
     } catch (e: Exception) { disarm("Ошибка записи: проверьте папку") }
@@ -226,7 +201,7 @@ class CamService : LifecycleService() {
       var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
       if (mic()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
       startForeground(1, n, type)
-      wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freecam:rec").apply { acquire() }
+      if (wake?.isHeld != true) wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freecam:rec").apply { acquire() }
       last = null; armed = true
       readyAt = SystemClock.elapsedRealtime() + maxOf(pref("delay", "0").toInt() * 1000L, 1500L)
       configure() // rebind so that video and date get the locked rotation
@@ -237,9 +212,8 @@ class CamService : LifecycleService() {
 
   fun disarm(why: String) {
     armed = false; rec?.stop()
-    wake?.let { if (it.isHeld) it.release() }
     say(why)
-    stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+    finishIfIdle()
   }
-  override fun onDestroy() { rec?.stop(); effect?.close(); super.onDestroy() }
+  override fun onDestroy() { rec?.stop(); super.onDestroy() }
 }

@@ -24,10 +24,12 @@ class GalleryActivity : AppCompatActivity() {
     setContentView(ScrollView(this).apply { addView(page) })
     val night = resources.configuration.uiMode and 0x30 == 0x20
     val ink = if (night) -1 else 0xFF222222.toInt()
-    val size = (48 * resources.displayMetrics.density).toInt()
+    val size = (28 * resources.displayMetrics.density).toInt()
     val filter = Tile(this, "star", ink).apply { contentDescription = "Только избранное"; on = onlyFavorites
       setOnClickListener { onlyFavorites = !onlyFavorites; show() } }
-    page.addView(filter, LinearLayout.LayoutParams(size, size).apply { gravity = Gravity.END; setMargins(0, 16, 24, 0) })
+    // the filter sits on the same line as the title
+    supportActionBar?.setDisplayShowCustomEnabled(true)
+    supportActionBar?.setCustomView(filter, ActionBar.LayoutParams(size, size, Gravity.END or Gravity.CENTER_VERTICAL))
     val fav = favorites()
     val all = try { clips().reversed().filter { !onlyFavorites || it.name in fav }.take(200) } catch (e: Exception) { emptyList() }
     if (all.isEmpty()) page.addView(TextView(this).apply { text = if (onlyFavorites) "В избранном пока пусто" else "Роликов пока нет"; gravity = Gravity.CENTER; setPadding(0, 80, 0, 0) })

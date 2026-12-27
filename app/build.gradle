@@ -10,7 +10,10 @@ dependencies {
   implementation "androidx.camera:camera-lifecycle:$cx"
   implementation "androidx.camera:camera-video:$cx"
   implementation "androidx.camera:camera-view:$cx"
-  implementation "androidx.camera:camera-effects:$cx"
+  def m3 = '1.4.1'
+  implementation "androidx.media3:media3-transformer:$m3"
+  implementation "androidx.media3:media3-effect:$m3"
+  implementation "androidx.media3:media3-common:$m3"
   implementation 'androidx.appcompat:appcompat:1.7.0'
   implementation 'androidx.preference:preference-ktx:1.2.1'
   implementation 'androidx.lifecycle:lifecycle-service:2.8.4'

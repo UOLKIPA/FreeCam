@@ -45,14 +45,14 @@ class SettingsActivity : AppCompatActivity() {
   private fun enable() {
     val motion = prefs.getString("mode", "motion") == "motion"
     for (k in listOf("sens", "post")) rows[k]?.let { it.first.alpha = if (motion) 1f else 0.35f; it.second.isEnabled = motion }
-    zone?.let { it.alpha = if (motion) 1f else 0.35f; it.isEnabled = motion }
+    zone?.let { (it.parent as View).alpha = if (motion) 1f else 0.35f; it.isEnabled = motion }
   }
   private fun action(title: String, run: () -> Unit) = list.addView(label(title).apply { setOnClickListener { run() } })
 
   private var zone: View? = null
   private var except: TextView? = null
   private fun zoneRow() {
-    zone = label("Зона движения  ›").apply { setOnClickListener {
+    val pickZone = label("выбрать ▾").apply { setPadding(dp(8), 0, 0, 0); setOnClickListener {
       val names = arrayOf("Верх слева", "Верх по центру", "Верх справа", "Середина слева", "Центр", "Середина справа", "Низ слева", "Низ по центру", "Низ справа")
       val saved = prefs.getString("zone", "111111111")!!
       val on = BooleanArray(9) { saved[it] == '1' }
@@ -62,7 +62,12 @@ class SettingsActivity : AppCompatActivity() {
           prefs.edit().putString("zone", on.joinToString("") { if (it) "1" else "0" }).apply() }
         .setNegativeButton("Отмена", null).show()
     } }
-    list.addView(zone!!)
+    zone = pickZone
+    val row = LinearLayout(this).apply {
+      addView(label("Зона движения"), LinearLayout.LayoutParams(0, -2, 1f))
+      addView(pickZone, LinearLayout.LayoutParams(dp(180), dp(52)))
+    }
+    list.addView(row)
   }
 
   override fun onCreate(b: Bundle?) {
