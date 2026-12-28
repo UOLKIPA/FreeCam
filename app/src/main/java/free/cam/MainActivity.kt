@@ -72,11 +72,14 @@ class MainActivity : AppCompatActivity() {
       put(v, 56, right, if (side) dir * 72 * i else 0, if (side) -110 else -72 * i) }
     put(button, 84, mid, 0, 0)
     put(gallery, 56, if (side) mid else Gravity.LEFT, 0, if (side) 110 else 0)
-    // memory box: mirrors the sun and lamp, on the gallery's side
-    memory.layoutParams = FrameLayout.LayoutParams(dp(100), dp(56), edge or (if (side) mid else Gravity.LEFT))
+    // memory text: level with the lamp, on the gallery's side
+    val w = 130
+    memory.layoutParams = FrameLayout.LayoutParams(dp(w), dp(56), edge or (if (side) mid else Gravity.LEFT))
       .apply { setMargins(dp(54), dp(54), dp(54), dp(54)) }
-    memory.translationX = dp(if (side) dir * 72 else 0).toFloat()
-    memory.translationY = dp(if (side) 110 else -72).toFloat()
+    // portrait: starts at the gallery's left edge; landscape: centred under or over the lamp
+    memory.gravity = if (side) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.LEFT
+    memory.translationX = dp(if (side) dir * (172 - w / 2) else 0).toFloat()
+    memory.translationY = dp(if (side) 110 else -144).toFloat()
   }
   private fun flash(t: String) {
     note.text = t; note.animate().cancel(); note.alpha = 1f
@@ -133,8 +136,7 @@ class MainActivity : AppCompatActivity() {
     gallery = ImageView(this).apply { contentDescription = "Ролики"; background = frame(); foreground = frame(); clipToOutline = true
       scaleType = ImageView.ScaleType.CENTER_CROP
       setOnClickListener { startActivity(Intent(this@MainActivity, GalleryActivity::class.java)) } }
-    memory = text().apply { textSize = 11f
-      background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0x66000000); setStroke(dp(1), Color.WHITE) } }
+    memory = text().apply { textSize = 12f }
     val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(info); addView(status); addView(note) }
     val controls = FrameLayout(this).apply {
       addView(texts, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(8) })
