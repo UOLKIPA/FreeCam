@@ -30,15 +30,23 @@ class MainActivity : AppCompatActivity() {
   private var asked = false
   private fun thumb() { thread {
     val t = try { clips().maxByOrNull { it.time }?.let { thumbnail(it.uri, 200) } } catch (e: Exception) { null }
-    runOnUiThread { gallery.setImageBitmap(t) } } }
+    val used = try { clips().sumOf { it.size } } catch (e: Exception) { 0L }
+    val free = StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+    runOnUiThread { gallery.setImageBitmap(t)
+      memory.text = "Занято %.1f ГБ\nСвободно %.1f ГБ".format(used / 1e9, free / 1e9) } } }
   private val perms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-    if (granted(CAMERA)) { svc?.configure(); thumb(); if (it.isNotEmpty()) status.text = "Нажмите кнопку для запуска" }
+    if (granted(CAMERA)) { svc?.configure(); thumb()
+    if (granted(CAMERA) && !prefs.getBoolean("batteryAsked", false)) {
+      prefs.edit().putBoolean("batteryAsked", true).apply(); batteryDialog() }
+    if (it.isNotEmpty()) status.text = "Нажмите кнопку для запуска" }
     else status.text = "Нужен доступ к камере" }
   private lateinit var gear: Tile
   private lateinit var sun: Tile
   private lateinit var lamp: Tile
   private lateinit var info: TextView
   private lateinit var note: TextView
+  private lateinit var memory: TextView
+  private val tick = object : Runnable { override fun run() { thumb(); memory.postDelayed(this, 10_000) } }
   private lateinit var gallery: ImageView
   private val displays = object : DisplayManager.DisplayListener {
     override fun onDisplayAdded(id: Int) {}
@@ -64,6 +72,11 @@ class MainActivity : AppCompatActivity() {
       put(v, 56, right, if (side) dir * 72 * i else 0, if (side) -110 else -72 * i) }
     put(button, 84, mid, 0, 0)
     put(gallery, 56, if (side) mid else Gravity.LEFT, 0, if (side) 110 else 0)
+    // memory box: mirrors the sun and lamp, on the gallery's side
+    memory.layoutParams = FrameLayout.LayoutParams(dp(100), dp(56), edge or (if (side) mid else Gravity.LEFT))
+      .apply { setMargins(dp(54), dp(54), dp(54), dp(54)) }
+    memory.translationX = dp(if (side) dir * 72 else 0).toFloat()
+    memory.translationY = dp(if (side) 110 else -72).toFloat()
   }
   private fun flash(t: String) {
     note.text = t; note.animate().cancel(); note.alpha = 1f
@@ -120,10 +133,12 @@ class MainActivity : AppCompatActivity() {
     gallery = ImageView(this).apply { contentDescription = "Ролики"; background = frame(); foreground = frame(); clipToOutline = true
       scaleType = ImageView.ScaleType.CENTER_CROP
       setOnClickListener { startActivity(Intent(this@MainActivity, GalleryActivity::class.java)) } }
+    memory = text().apply { textSize = 11f
+      background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0x66000000); setStroke(dp(1), Color.WHITE) } }
     val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(info); addView(status); addView(note) }
     val controls = FrameLayout(this).apply {
       addView(texts, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { topMargin = dp(8) })
-      addView(gear); addView(sun); addView(lamp); addView(gallery); addView(button)
+      addView(memory); addView(gear); addView(sun); addView(lamp); addView(gallery); addView(button)
       setOnApplyWindowInsetsListener { v, i ->
         val e = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         v.setPadding(e.left, e.top, e.right, e.bottom); i }
@@ -173,8 +188,8 @@ class MainActivity : AppCompatActivity() {
       (if (prefs.getString("sound", "1") == "1") "вкл" else "выкл")
     getSystemService(DisplayManager::class.java).registerDisplayListener(displays, null)
     place()
-    thumb()
+    memory.post(tick)
     bindService(Intent(this, CamService::class.java), conn, BIND_AUTO_CREATE)
   }
-  override fun onStop() { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displays); svc?.attach(null); svc?.listener = null; unbindService(conn); svc = null; super.onStop() }
+  override fun onStop() { memory.removeCallbacks(tick); getSystemService(DisplayManager::class.java).unregisterDisplayListener(displays); svc?.attach(null); svc?.listener = null; unbindService(conn); svc = null; super.onStop() }
 }

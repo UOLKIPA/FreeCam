@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.LifecycleService
 import androidx.preference.PreferenceManager
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.abs
@@ -100,11 +101,20 @@ class CamService : LifecycleService() {
     val old = last; last = cur
     if (now < readyAt || old == null || old.size != cur.size) return
     val changed = cur.indices.count { active[it] && abs((cur[it].toInt() and 255) - (old[it].toInt() and 255)) > 25 }
-    if (always) { if (rec == null) record() }
-    else if (changed > active.count { it } * pref("sens", "0.03").toFloat()) { lastMotion = now; if (rec == null) record() }
-    else if (rec != null && now - lastMotion > pref("post", "10").toInt() * 1000L) rec?.stop()
+    val moved = changed > active.count { it } * pref("sens", "0.03").toFloat()
+    if (always) { if (rec == null) record(false) }
+    else {
+      if (moved) lastMotion = now
+      if (rec == null) { if (pre > 0) record(true) else if (moved) record(false) }
+      else if (!stopping) {
+        if (temp && hit == 0L) {
+          if (moved && segStart > 0) hit = now
+          else if (segStart > 0 && now - segStart > maxOf(pre * 2, 10_000L)) stopRec()
+        } else if (now - lastMotion > pref("post", "10").toInt() * 1000L) stopRec()
+      }
+    }
     val battery = getSystemService(BatteryManager::class.java)
-    if (battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) < 15 && !battery.isCharging) disarm("Низкий заряд")
+    if (battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) < pref("lowbat", "15").toInt() && !battery.isCharging) disarm("Низкий заряд")
   }
 
   private val always get() = pref("mode", "motion") == "always"
@@ -130,7 +140,31 @@ class CamService : LifecycleService() {
   }
 
   @SuppressLint("MissingPermission")
-  private fun record() {
+  private class Seg(val file: File, val ms: Long, val wall: Long)
+  private var prev: Seg? = null
+  private var temp = false
+  private var stopping = false
+  private var segStart = 0L
+  private var hit = 0L
+  private val pre get() = if (always) 0L else pref("pre", "5").toLong() * 1000
+  private fun stopRec() { stopping = true; rec?.stop() }
+
+  /** Joins the end of the previous segment and the current one, so the clip starts before the motion. */
+  private fun save(cur: Seg, offset: Long, textSize: Int) {
+    val need = pre - offset
+    val before = prev?.takeIf { need > 0 }
+    val parts = mutableListOf<Part>()
+    before?.let { val from = maxOf(0L, it.ms - need); parts.add(Part(Uri.fromFile(it.file), from, it.wall + from)) }
+    val from = maxOf(0L, offset - pre)
+    parts.add(Part(Uri.fromFile(cur.file), from, cur.wall + from))
+    if (before == null) prev?.file?.delete()
+    prev = null
+    val name = "FreeCam_" + SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(parts[0].wall))
+    val context = applicationContext
+    stamper.add(Job(parts, if (pref("stamp", "1") == "1") textSize else 0, listOfNotNull(before?.file, cur.file)) { context.newClip(name) })
+  }
+
+  private fun record(buffer: Boolean) {
     val v = video ?: return
     try {
       used = clips().sumOf { it.size }
@@ -148,7 +182,9 @@ class CamService : LifecycleService() {
       var target: Uri? = null
       val started = System.currentTimeMillis()
       val textSize = when (pref("quality", "720")) { "480" -> 18; "1080" -> 40; "2160" -> 80; else -> 28 }
-      var pending = if (folder == null) v.output.prepareRecording(this, MediaStoreOutputOptions
+      val file = File(cacheDir, "pre_$started.mp4")
+      var pending = if (buffer) v.output.prepareRecording(this, FileOutputOptions.Builder(file).build())
+      else if (folder == null) v.output.prepareRecording(this, MediaStoreOutputOptions
         .Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
         .setContentValues(ContentValues().apply {
           put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.mp4")
@@ -161,19 +197,30 @@ class CamService : LifecycleService() {
         v.output.prepareRecording(this, FileDescriptorOutputOptions.Builder(pfd!!).build())
       }
       if (pref("sound", "1") == "1" && mic()) pending = pending.withAudioEnabled()
+      temp = buffer; stopping = false; segStart = 0; hit = 0
       rec = pending.start(main) { e ->
-        if (e is VideoRecordEvent.Status && armed) {
+        if (e is VideoRecordEvent.Start) segStart = SystemClock.elapsedRealtime()
+        else if (e is VideoRecordEvent.Status && armed) {
           val s = e.recordingStats
-          say("● " + s.recordedDurationNanos / 1_000_000_000 + " с")
-          if (s.recordedDurationNanos > pref("split", "10").toLong() * 60_000_000_000L) rec?.stop()
+          if (!temp || hit > 0) say("● " + s.recordedDurationNanos / 1_000_000_000 + " с")
+          if ((!temp || hit > 0) && s.recordedDurationNanos > pref("split", "10").toLong() * 60_000_000_000L) stopRec()
           if (used + s.numBytesRecorded > limit) {
             if (!deleting) disarm("Память заполнена")
             else trim(limit - s.numBytesRecorded - 200_000_000L, name)
           }
         } else if (e is VideoRecordEvent.Finalize) {
           pfd?.close(); rec = null
-          if (e.error == VideoRecordEvent.Finalize.ERROR_NONE && pref("stamp", "1") == "1")
-            stamper.add(target ?: e.outputResults.outputUri, started, textSize)
+          val ok = e.error == VideoRecordEvent.Finalize.ERROR_NONE
+          if (buffer) {
+            val seg = Seg(file, e.recordingStats.recordedDurationNanos / 1_000_000, started)
+            if (hit > 0 && file.length() > 0) save(seg, maxOf(0L, hit - segStart), textSize)
+            else if (ok && armed) { prev?.file?.delete(); prev = seg }
+            else file.delete()
+          } else if (ok && pref("stamp", "1") == "1") {
+            val uri = target ?: e.outputResults.outputUri
+            stamper.add(Job(listOf(Part(uri, 0, started)), textSize, emptyList()) { uri })
+          }
+          if (!armed) { prev?.file?.delete(); prev = null }
           if (!armed) configure()
           if (e.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) {
             if (!deleting || !trim(used - 500_000_000L, name)) disarm("Память телефона заполнена")
@@ -203,6 +250,8 @@ class CamService : LifecycleService() {
       startForeground(1, n, type)
       if (wake?.isHeld != true) wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "freecam:rec").apply { acquire() }
       last = null; armed = true
+      prev = null; hit = 0
+      if (!stamper.busy) cacheDir.listFiles()?.filter { it.name.startsWith("pre_") }?.forEach { it.delete() }
       readyAt = SystemClock.elapsedRealtime() + maxOf(pref("delay", "0").toInt() * 1000L, 1500L)
       configure() // rebind so that video and date get the locked rotation
       say(if (always) "Запись начнётся после задержки" else "Жду движения (после задержки старта)")

@@ -44,7 +44,7 @@ class SettingsActivity : AppCompatActivity() {
   }
   private fun enable() {
     val motion = prefs.getString("mode", "motion") == "motion"
-    for (k in listOf("sens", "post")) rows[k]?.let { it.first.alpha = if (motion) 1f else 0.35f; it.second.isEnabled = motion }
+    for (k in listOf("sens", "pre", "post")) rows[k]?.let { it.first.alpha = if (motion) 1f else 0.35f; it.second.isEnabled = motion }
     zone?.let { (it.parent as View).alpha = if (motion) 1f else 0.35f; it.isEnabled = motion }
   }
   private fun action(title: String, run: () -> Unit) = list.addView(label(title).apply { setOnClickListener { run() } })
@@ -89,6 +89,7 @@ class SettingsActivity : AppCompatActivity() {
     choice("split", "Длина ролика", "10", "5 мин:5|10 мин:10|15 мин:15")
     choice("mode", "Режим записи", "motion", "По движению:motion|Постоянно:always")
     choice("sens", "Чувствительность", "0.03", "Низкая:0.08|Средняя:0.03|Высокая:0.01")
+    choice("pre", "До движения", "5", "Нет:0|3 с:3|5 с:5|10 с:10")
     choice("post", "После движения", "10", "10 с:10|30 с:30")
     zoneRow()
     choice("limit", "Лимит памяти", "5", "Без ограничений:0|1 ГБ:1|5 ГБ:5|10 ГБ:10|20 ГБ:20|50 ГБ:50")
@@ -97,21 +98,13 @@ class SettingsActivity : AppCompatActivity() {
       setPadding(0, 0, dp(12), dp(4)) }
     list.addView(except)
     choice("stamp", "Дата и время на видео", "1", "Выключено:0|Включено:1")
+    choice("lowbat", "Стоп при заряде ниже", "15", "Не отключать:0|10%:10|15%:15|20%:20|30%:30")
     choice("theme", "Тема", "-1", "Системная:-1|Светлая:1|Тёмная:2")
     enable()
     action("Выбрать другую папку") { pick.launch(null) }
     action("Папка по умолчанию (Movies/FreeCam)") { prefs.edit().remove("folder").apply()
       Toast.makeText(this, "Movies/FreeCam", Toast.LENGTH_SHORT).show() }
-    action("Батарея и инструкция") {
-      AlertDialog.Builder(this).setTitle("Убрать экономию батареи")
-        .setMessage(when (android.os.Build.MANUFACTURER.lowercase()) {
-          "xiaomi", "redmi", "poco" -> "1. Нажмите «Открыть настройки».\n2. Контроль активности (Экономия заряда) → Нет ограничений.\n3. Включите «Автозапуск»."
-          "samsung" -> "Открыть настройки → Батарея → Без ограничений."
-          "huawei", "honor" -> "Батарея → Запуск приложений → FreeCam → вручную, включить всё."
-          else -> "Открыть настройки → Батарея → Без ограничений." })
-        .setPositiveButton("Открыть настройки") { _, _ ->
-          startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:free.cam"))) }.show()
-    }
+    action("Батарея и инструкция") { batteryDialog() }
   }
 }
 fun saveFolder(c: android.content.Context, u: Uri) {
