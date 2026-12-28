@@ -27,6 +27,11 @@ class Tile(c: Context, icon: String, private val ink: Int = Color.WHITE) : View(
           c.drawLine(28 + x * 12, 28 + y * 12, 28 + x * 17, 28 + y * 17, p) } }
       "bulb" -> { c.drawCircle(28f, 23f, 10f, p); c.drawLine(24f, 37f, 32f, 37f, p); c.drawLine(25f, 43f, 31f, 43f, p) }
       "gear" -> { p.style = Paint.Style.FILL; p.textSize = 34f; p.textAlign = Paint.Align.CENTER; c.drawText("⚙", 28f, 40f, p) }
+      "check" -> { c.drawLine(16f, 29f, 24f, 37f, p); c.drawLine(24f, 37f, 41f, 19f, p) }
+      "trash" -> { c.drawLine(15f, 19f, 41f, 19f, p); c.drawLine(23f, 14f, 33f, 14f, p)
+        c.drawLine(19f, 19f, 21f, 42f, p); c.drawLine(21f, 42f, 35f, 42f, p); c.drawLine(35f, 42f, 37f, 19f, p) }
+      "share" -> { c.drawCircle(17f, 28f, 4f, p); c.drawCircle(38f, 16f, 4f, p); c.drawCircle(38f, 40f, 4f, p)
+        c.drawLine(21f, 26f, 34f, 18f, p); c.drawLine(21f, 30f, 34f, 38f, p) }
       "stop" -> { p.style = Paint.Style.FILL; p.color = Color.RED; c.drawRoundRect(18f, 18f, 38f, 38f, 4f, 4f, p) }
       else -> {
         val path = Path()

@@ -17,7 +17,7 @@ import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import androidx.preference.PreferenceManager
 
-class Clip(val uri: Uri, val name: String, val size: Long, val time: Long, val doc: DocumentFile?)
+class Clip(val uri: Uri, val name: String, val size: Long, val time: Long, val doc: DocumentFile?, val owned: Boolean = true)
 
 fun Context.clips(): List<Clip> {
   val folder = PreferenceManager.getDefaultSharedPreferences(this).getString("folder", null)
@@ -29,10 +29,10 @@ fun Context.clips(): List<Clip> {
     }
   } else {
     val base = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-    contentResolver.query(base, arrayOf("_id", "_display_name", "_size", "date_added"),
+    contentResolver.query(base, arrayOf("_id", "_display_name", "_size", "date_added", "owner_package_name"),
       "_display_name LIKE 'FreeCam_%'", null, null)?.use {
       while (it.moveToNext()) list.add(Clip(ContentUris.withAppendedId(base, it.getLong(0)),
-        it.getString(1), it.getLong(2), it.getLong(3) * 1000, null))
+        it.getString(1), it.getLong(2), it.getLong(3) * 1000, null, it.getString(4) == packageName))
     }
   }
   return list.sortedBy { it.time }

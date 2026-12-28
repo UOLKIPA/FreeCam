@@ -1,6 +1,6 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android { namespace 'free.cam'; compileSdk 34
-  defaultConfig { applicationId 'free.cam'; minSdk 31; targetSdk 34; versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()); versionName '1.0' }
+  defaultConfig { applicationId 'free.cam'; minSdk 31; targetSdk 34; versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()); versionName '1.1' }
   signingConfigs { stable {
     storeFile rootProject.file('release.p12'); storeType 'pkcs12'; keyAlias 'freecam'
     storePassword System.getenv('KEYSTORE_PASS'); keyPassword System.getenv('KEYSTORE_PASS') } }
